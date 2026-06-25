@@ -48,6 +48,14 @@ from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
     style_stateforge_ttk, dark_entry, dark_listbox, log_exception,
 )
+from gfx_index import (
+    scan_gfx_sprites,
+    scan_event_picture_assets,
+    load_gfx_photo,
+    normalise_gfx_name,
+    is_event_picture_name,
+    clear_gfx_caches,
+)
 
 EVENTS_REL = "events"
 DECISIONS_REL = "common/decisions"
@@ -359,27 +367,12 @@ def _sprite_texture_from_text(text: str, sprite_name: str) -> str:
 
 
 def _resolve_sprite_texture(game_root: Path, mod_root: Path, sprite_name: str) -> Path | None:
-    sprite_name = (sprite_name or "").strip()
+    sprite_name = normalise_gfx_name(sprite_name)
     if not sprite_name:
         return None
-    for root in (mod_root, game_root):
-        folder = root / "interface"
-        if not folder.exists():
-            continue
-        try:
-            files = sorted(p for p in folder.glob("*.gfx") if not is_backup_file(p))
-        except OSError:
-            files = []
-        for path in files:
-            text = _read_text(path)
-            if sprite_name not in text:
-                continue
-            rel = _sprite_texture_from_text(text, sprite_name)
-            if not rel:
-                continue
-            tex = root / rel.replace("\\", "/")
-            if tex.exists():
-                return tex
+    sprite = scan_gfx_sprites(game_root, mod_root).get(sprite_name)
+    if sprite and sprite.texture and sprite.texture.exists():
+        return sprite.texture
     return None
 
 
@@ -1009,6 +1002,36 @@ def _loc_key(doc: ChainDocument, node: ChainNode, suffix: str = "") -> str:
     return f"{doc.namespace}_{node.uid}{suffix}"
 
 
+def _event_picture_sprite_defs(text: str) -> dict[str, str]:
+    defs: dict[str, str] = {}
+    pattern = re.compile(r"\bspriteType\s*=\s*\{", re.IGNORECASE)
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if not match:
+            return defs
+        brace = text.find("{", match.start())
+        block, end = _matching_brace_block(text, brace)
+        pos = max(end + 1, match.end())
+        name = normalise_gfx_name(_first(r'\bname\s*=\s*"([^"]+)"', block, ""))
+        texture = _first(r'\btexturefile\s*=\s*"([^"]+)"', block, "")
+        if name and texture:
+            defs[name] = texture.replace("\\", "/")
+
+
+def _build_event_picture_gfx_text(defs: dict[str, str]) -> str:
+    lines = ["spriteTypes = {"]
+    for name in sorted(defs):
+        lines.extend([
+            "\tspriteType = {",
+            f"\t\tname = \"{name}\"",
+            f"\t\ttexturefile = \"{defs[name]}\"",
+            "\t}",
+        ])
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
 def _import_event_picture(mod_root: Path, doc: ChainDocument, node: ChainNode, source_path: Path) -> tuple[str, Path, Path]:
     if Image is None:
         raise RuntimeError("Pillow is required to import event pictures. Run INSTALL_REQUIREMENTS.bat first.")
@@ -1030,33 +1053,15 @@ def _import_event_picture(mod_root: Path, doc: ChainDocument, node: ChainNode, s
     gfx_path = mod_root / "interface" / f"stateforge_{doc.tag.lower()}_event_pictures.gfx"
     gfx_path.parent.mkdir(parents=True, exist_ok=True)
     text = _read_text(gfx_path)
-    sprite_block = (
-        f"\tspriteType = {{\n"
-        f"\t\tname = \"{sprite_name}\"\n"
-        f"\t\ttexturefile = \"{EVENT_PICTURES_REL}/{file_name}\"\n"
-        f"\t}}\n"
-    )
-    if not text.strip():
-        text = "spriteTypes = {\n" + sprite_block + "}\n"
-    elif sprite_name in text:
-        text = re.sub(
-            rf"\s*spriteType\s*=\s*\{{(?:(?!spriteType\s*=).)*?name\s*=\s*\"{re.escape(sprite_name)}\".*?^\s*\}}\s*",
-            "\n" + sprite_block,
-            text,
-            count=1,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-    else:
-        span = find_block(text, "spriteTypes")
-        if span is not None:
-            text = insert_into_block(text, span, sprite_block.rstrip("\n"), indent="\t")
-        else:
-            text = text.rstrip("\n") + "\n\nspriteTypes = {\n" + sprite_block + "}\n"
+    sprite_defs = _event_picture_sprite_defs(text)
+    sprite_defs[sprite_name] = f"{EVENT_PICTURES_REL}/{file_name}"
+    text = _build_event_picture_gfx_text(sprite_defs)
     if not ensure_balanced(text):
         raise ValueError("Generated event picture .gfx file would have mismatched braces.")
     if gfx_path.exists():
         safe_backup_file(gfx_path, mod_root, label="event_picture")
     _write_text(gfx_path, text)
+    clear_gfx_caches()
     return sprite_name, image_path, gfx_path
 
 
@@ -1380,7 +1385,7 @@ def build_events_text(doc: ChainDocument) -> str:
         receiver = _safe_id(node.data.get("receiver", doc.tag).upper(), doc.tag)
         title_key = _loc_key(doc, node, "_title")
         desc_key = _loc_key(doc, node, "_desc")
-        picture = _safe_id(node.data.get("event_picture", SAFE_EVENT_PICTURE), SAFE_EVENT_PICTURE)
+        picture = normalise_gfx_name(node.data.get("event_picture", SAFE_EVENT_PICTURE), SAFE_EVENT_PICTURE)
         timeout_raw = str(node.data.get("event_timeout_days", "")).strip()
         timeout_days = 0
         if timeout_raw:
@@ -1866,6 +1871,141 @@ class EventDecisionLauncher(tk.Toplevel):
         EventDecisionEditor(self, self.game_root, self.mod_root, self.summaries, choice, holder.result or ExistingScan())
 
 
+class EventPicturePicker(tk.Toplevel):
+    def __init__(
+        self,
+        parent,
+        pictures: list[str],
+        current: str,
+        on_pick: Callable[[str], None],
+        picture_paths: dict[str, Path] | None = None,
+    ):
+        super().__init__(parent)
+        self.pictures = sorted({normalise_gfx_name(p, SAFE_EVENT_PICTURE) for p in pictures})
+        self.current = normalise_gfx_name(current, SAFE_EVENT_PICTURE)
+        self.on_pick = on_pick
+        self.picture_paths = picture_paths or {}
+        self.preview_photo = None
+        apply_window_chrome(self, "Choose Event Picture GFX")
+        style_stateforge_ttk(self)
+        self.geometry("760x660")
+        self.minsize(560, 500)
+        self._build_ui()
+        bring_to_front(self)
+
+    def _build_ui(self):
+        tk.Frame(self, bg=PALETTE.accent, height=3).pack(fill="x")
+        body = tk.Frame(self, bg=PALETTE.bg_void, padx=18, pady=16)
+        body.pack(fill="both", expand=True)
+        SectionHeader(body, "In-game event picture references", bg=PALETTE.bg_void).pack(fill="x", pady=(0, 10))
+        tk.Label(
+            body,
+            text="Only event-picture sprites are listed here. These save as picture = GFX_report_event... in generated country_event blocks.",
+            bg=PALETTE.bg_void, fg=PALETTE.text_dim, font=font(8), wraplength=700, justify="left",
+        ).pack(fill="x", pady=(0, 10))
+        self.search_var = tk.StringVar()
+        ent = dark_entry(body, textvariable=self.search_var)
+        ent.pack(fill="x", ipady=3, pady=(0, 10))
+
+        split = tk.PanedWindow(body, orient="horizontal", sashwidth=4, bg=PALETTE.border, bd=0)
+        split.pack(fill="both", expand=True)
+
+        list_wrap = tk.Frame(split, bg=PALETTE.border)
+        list_wrap.grid_rowconfigure(0, weight=1)
+        list_wrap.grid_columnconfigure(0, weight=1)
+        self.listbox = dark_listbox(list_wrap)
+        scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=self.listbox.yview, style="StateForge.Vertical.TScrollbar")
+        self.listbox.configure(yscrollcommand=scroll.set)
+        self.listbox.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
+        scroll.grid(row=0, column=1, sticky="ns", padx=(0, 1), pady=1)
+        split.add(list_wrap, minsize=300, width=420)
+
+        preview_panel = tk.Frame(split, bg=PALETTE.bg_panel, padx=14, pady=14)
+        split.add(preview_panel, minsize=250, width=290)
+        tk.Label(preview_panel, text="EVENT PHOTO PREVIEW", bg=PALETTE.bg_panel,
+                 fg=PALETTE.text_secondary, font=font(8, "bold")).pack(anchor="w")
+        self.preview_canvas = tk.Canvas(preview_panel, width=230, height=190, bg="#211d14",
+                                        highlightthickness=1, highlightbackground=PALETTE.border)
+        self.preview_canvas.pack(fill="x", pady=(8, 10))
+        self.preview_name = tk.Label(preview_panel, text="", bg=PALETTE.bg_panel, fg=PALETTE.text_primary,
+                                     font=font(9, "bold"), wraplength=240, justify="left")
+        self.preview_name.pack(fill="x")
+        self.preview_path = tk.Label(preview_panel, text="", bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
+                                     font=font(8), wraplength=240, justify="left")
+        self.preview_path.pack(fill="x", pady=(6, 12))
+        FancyButton(preview_panel, text="USE SELECTED EVENT GFX", command=self._choose,
+                    bg=PALETTE.bg_field, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
+                    border_color=PALETTE.border_bright, height_px=36, font_size=9,
+                    min_width_px=210).pack(fill="x", pady=(10, 0))
+
+        self.search_var.trace_add("write", lambda *_: self._populate())
+        self.listbox.bind("<<ListboxSelect>>", lambda _e: self._render_preview())
+        self.listbox.bind("<Double-Button-1>", lambda _e: self._choose())
+        self._populate()
+        self._select_current()
+
+    def _populate(self):
+        q = self.search_var.get().strip().lower()
+        self.listbox.delete(0, "end")
+        shown = 0
+        for name in self.pictures:
+            if not q or q in name.lower():
+                self.listbox.insert("end", name)
+                shown += 1
+                if shown >= 700:
+                    self.listbox.insert("end", "... refine search to show more event pictures ...")
+                    break
+        if shown == 0:
+            self._render_preview()
+
+    def _select_current(self):
+        items = self.listbox.get(0, "end")
+        try:
+            idx = list(items).index(self.current)
+        except ValueError:
+            idx = 0 if items else None
+        if idx is not None:
+            self.listbox.selection_set(idx)
+            self.listbox.see(idx)
+        self._render_preview()
+
+    def _selected_picture(self) -> str | None:
+        sel = self.listbox.curselection()
+        if not sel:
+            return None
+        value = self.listbox.get(sel[0])
+        if value.startswith("..."):
+            return None
+        return normalise_gfx_name(value, SAFE_EVENT_PICTURE)
+
+    def _render_preview(self):
+        self.preview_canvas.delete("all")
+        name = self._selected_picture()
+        if not name:
+            self.preview_name.config(text="No event picture selected")
+            self.preview_path.config(text="")
+            self.preview_canvas.create_text(115, 95, text="select an event GFX", fill=PALETTE.text_dim, font=font(9))
+            return
+        self.preview_name.config(text=name)
+        path = self.picture_paths.get(name)
+        self.preview_path.config(text=str(path) if path else "No texture path found in .gfx.")
+        self.preview_photo = load_gfx_photo(name, self.picture_paths, (210, 176))
+        if self.preview_photo is not None:
+            self.preview_canvas.create_image(115, 95, image=self.preview_photo)
+        else:
+            short = name.replace("GFX_report_event_", "").replace("GFX_news_event_", "").replace("GFX_event_", "")
+            self.preview_canvas.create_rectangle(10, 8, 220, 184, fill="#16150d", outline="#8e794c")
+            self.preview_canvas.create_text(115, 95, text=short, fill=PALETTE.text_secondary,
+                                            font=font(9, "bold"), width=190)
+
+    def _choose(self):
+        name = self._selected_picture()
+        if not name:
+            return
+        self.on_pick(name)
+        self.destroy()
+
+
 class EventDecisionEditor(tk.Toplevel):
     def __init__(self, parent, game_root: Path, mod_root: Path, summaries: list[StateSummary], choice: CountryChoice, scan: ExistingScan):
         super().__init__(parent)
@@ -2118,6 +2258,48 @@ class EventDecisionEditor(tk.Toplevel):
         self._render_inspector()
         self._draw()
         messagebox.showinfo("Event Photo Imported", f"Wrote:\n{image_path}\n{gfx_path}")
+
+    def _set_event_picture(self, node: ChainNode, sprite_name: str, picture_paths: dict[str, Path] | None = None):
+        sprite = normalise_gfx_name(sprite_name, SAFE_EVENT_PICTURE)
+        node.data["event_picture"] = sprite
+        path = (picture_paths or {}).get(sprite) or _resolve_sprite_texture(self.game_root, self.mod_root, sprite)
+        if path:
+            node.data["event_picture_path"] = str(path)
+        else:
+            node.data.pop("event_picture_path", None)
+        self.dirty = True
+        self._render_inspector()
+        self._draw()
+        self._status(f"Event picture set to {sprite}.")
+
+    def _choose_existing_event_picture(self, node: ChainNode):
+        if node.kind != "event":
+            return
+
+        def work(progress):
+            progress("Scanning installed event picture GFX...", 0.1)
+            return scan_event_picture_assets(self.game_root, self.mod_root, progress=progress)
+
+        holder = LoadingScreen.run_blocking(
+            self,
+            "Loading Event Picture GFX",
+            work,
+            hint="StateForge scans interface/*.gfx and only lists sprites that are safe for event picture = references.",
+        )
+        if holder.cancelled:
+            return
+        if holder.error:
+            log_exception("Scanning event picture GFX", holder.error, holder.traceback_text)
+            messagebox.showerror("GFX Scan Failed", f"{type(holder.error).__name__}: {holder.error}\n\nSee stateforge_error.log for details.")
+            return
+        pictures, picture_paths = holder.result
+        EventPicturePicker(
+            self,
+            pictures,
+            node.data.get("event_picture", SAFE_EVENT_PICTURE),
+            lambda sprite, n=node, paths=picture_paths: self._set_event_picture(n, sprite, paths),
+            picture_paths=picture_paths,
+        )
 
     def _on_drag(self, event):
         if self.drag_node:
@@ -2498,6 +2680,14 @@ class EventDecisionEditor(tk.Toplevel):
     def _set_node_attr(self, node: ChainNode, key: str, value: str):
         if key == "title":
             node.title = value
+        elif key == "event_picture":
+            sprite = normalise_gfx_name(value, SAFE_EVENT_PICTURE)
+            node.data[key] = sprite
+            texture = _resolve_sprite_texture(self.game_root, self.mod_root, sprite)
+            if texture:
+                node.data["event_picture_path"] = str(texture)
+            else:
+                node.data.pop("event_picture_path", None)
         else:
             node.data[key] = value
         self.dirty = True
@@ -2520,18 +2710,22 @@ class EventDecisionEditor(tk.Toplevel):
             self._combo("Receiver country", node.data.get("receiver", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "receiver", v.upper()))
             self._field("Event name", node.data.get("event_title", node.title), lambda v: self._set_node_attr(node, "event_title", v))
             self._field("Event description", node.data.get("event_desc", ""), lambda v: self._set_node_attr(node, "event_desc", v), multiline=True)
-            self._field("Picture GFX", node.data.get("event_picture", SAFE_EVENT_PICTURE), lambda v: self._set_node_attr(node, "event_picture", v))
+            self._field("Picture GFX (event sprites only)", node.data.get("event_picture", SAFE_EVENT_PICTURE), lambda v: self._set_node_attr(node, "event_picture", normalise_gfx_name(v, SAFE_EVENT_PICTURE)))
             self._field("Timeout days (optional)", node.data.get("event_timeout_days", ""), lambda v: self._set_node_attr(node, "event_timeout_days", v))
             pic_row = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
             pic_row.pack(fill="x", padx=8, pady=(0, 8))
+            FancyButton(pic_row, text="CHOOSE EXISTING EVENT GFX", command=lambda n=node: self._choose_existing_event_picture(n),
+                        bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
+                        border_color=PALETTE.border_bright, height_px=30, font_size=8,
+                        min_width_px=210).pack(fill="x", pady=(0, 4))
             FancyButton(pic_row, text="IMPORT EVENT PHOTO", command=lambda n=node: self._import_event_photo(n),
                         bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
                         border_color=PALETTE.border_bright, height_px=30, font_size=8,
-                        min_width_px=170).pack(side="left", padx=(0, 6))
+                        min_width_px=170).pack(fill="x", pady=(0, 4))
             FancyButton(pic_row, text="RENDER POPUP", command=lambda n=node: self._render_event_popup(n),
                         bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
                         border_color=PALETTE.accent_good, height_px=30, font_size=8,
-                        min_width_px=140).pack(side="left")
+                        min_width_px=140).pack(fill="x")
             opts = node.data.get("options", ["Option A"])
             while len(opts) < 3:
                 opts.append("")
@@ -2908,6 +3102,21 @@ class EventDecisionEditor(tk.Toplevel):
         self._draw()
         self._show_empty_inspector()
 
+    def _is_valid_event_picture_gfx(self, picture: str) -> bool:
+        picture = normalise_gfx_name(picture)
+        if not picture:
+            return False
+        if picture.startswith("GFX_stateforge_") and "event_picture" in picture:
+            return True
+        try:
+            sprites = scan_gfx_sprites(self.game_root, self.mod_root)
+        except Exception:
+            return picture == SAFE_EVENT_PICTURE
+        if not sprites:
+            return picture == SAFE_EVENT_PICTURE
+        sprite = sprites.get(picture)
+        return bool(sprite and is_event_picture_name(picture, sprite))
+
     def _validate(self) -> list[str]:
         issues = []
         if not self.doc.nodes:
@@ -2929,6 +3138,8 @@ class EventDecisionEditor(tk.Toplevel):
                 picture = node.data.get("event_picture", "").strip()
                 if picture and not re.fullmatch(r"GFX_[A-Za-z0-9_.-]+", picture):
                     issues.append(f"Event node '{node.title}' has invalid picture GFX '{picture}'. Use a GFX_ sprite name or import an event photo.")
+                elif picture and not self._is_valid_event_picture_gfx(picture):
+                    issues.append(f"Event node '{node.title}' uses non-event GFX '{picture}'. Choose an event picture GFX or import an event photo.")
                 timeout = str(node.data.get("event_timeout_days", "")).strip()
                 if timeout:
                     try:

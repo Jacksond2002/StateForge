@@ -45,6 +45,14 @@ from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
     style_stateforge_ttk, dark_entry, dark_listbox, log_exception, asset_path,
 )
+from gfx_index import (
+    scan_gfx_sprites,
+    scan_focus_icon_assets as _scan_valid_focus_icon_assets,
+    scan_idea_icon_assets as _scan_valid_idea_icon_assets,
+    load_gfx_photo,
+    normalise_focus_icon as _shared_normalise_focus_icon,
+    normalise_gfx_name as _shared_normalise_gfx_name,
+)
 
 
 NATIONAL_FOCUS_REL = "common/national_focus"
@@ -271,10 +279,11 @@ def _normalise_focus_icon(icon: str) -> str:
     icon, HOI4 then looks for ``*_shine_shine`` and throws missing shine
     warnings. Strip the suffix everywhere we accept/write icons.
     """
-    value = (icon or "").strip()
-    if value.endswith("_shine"):
-        value = value[:-len("_shine")]
-    return value or "GFX_goal_generic_construct_civilian"
+    return _shared_normalise_focus_icon(icon)
+
+
+def _normalise_gfx_name(value: str, fallback: str) -> str:
+    return _shared_normalise_gfx_name(value, fallback)
 
 
 def _country_name_from_history(root: Path, tag: str) -> str | None:
@@ -709,19 +718,7 @@ def _scan_gfx_sprite_names(game_root: Path, mod_root: Path) -> set[str]:
     key = _root_key(game_root, mod_root)
     if key in _SPRITE_NAME_CACHE:
         return _SPRITE_NAME_CACHE[key]
-    names: set[str] = set()
-    for root in (game_root, mod_root):
-        interface = root / "interface"
-        if not interface.exists():
-            continue
-        try:
-            files = sorted(interface.glob("*.gfx"))
-        except OSError:
-            continue
-        for path in files:
-            text = _read_text(path)
-            for m in re.finditer(r'\bname\s*=\s*"([^"]+)"', text):
-                names.add(m.group(1))
+    names = set(scan_gfx_sprites(game_root, mod_root).keys())
     _SPRITE_NAME_CACHE[key] = names
     return names
 
@@ -743,67 +740,13 @@ def _scan_gfx_icon_assets(
     mod_root: Path,
     progress: Callable[[str, float | None], None] | None = None,
 ) -> tuple[list[str], dict[str, Path]]:
-    """Scan interface .gfx files for focus/goal sprite names and texture paths.
-
-    This is cached because vanilla interface files are numerous and scanning them
-    every time a country tree opens makes the app feel frozen. The actual image
-    decode still happens lazily only when an icon is visible/selected.
-    """
+    """Return only focus-safe icons: base focus sprites with matching _shine sprites."""
     key = _root_key(game_root, mod_root)
     if key in _ICON_SCAN_CACHE:
         if progress:
             progress("Using cached GFX icon index...", 0.88)
         return _ICON_SCAN_CACHE[key]
-
-    found = set(FALLBACK_ICONS)
-    paths: dict[str, Path] = {}
-    sprite_pattern = re.compile(r"\bspriteType\s*=\s*\{")
-    name_pattern = re.compile(r"\bname\s*=\s*\"(GFX_[A-Za-z0-9_\.\-]+)\"")
-    tex_pattern = re.compile(r"\btexturefile\s*=\s*\"([^\"]+)\"", re.IGNORECASE)
-
-    roots = [game_root, mod_root]
-    all_files: list[tuple[Path, Path]] = []
-    for root in roots:
-        interface = root / "interface"
-        if not interface.exists():
-            continue
-        try:
-            for path in sorted(interface.glob("*.gfx")):
-                all_files.append((root, path))
-        except OSError:
-            continue
-
-    total = max(1, len(all_files))
-    for idx, (root, path) in enumerate(all_files, start=1):
-        if progress and (idx == 1 or idx % 8 == 0 or idx == total):
-            progress(f"Scanning GFX icons... {idx}/{total} ({path.name})", min(0.86, idx / total * 0.86))
-        text = _read_text(path)
-        if not text:
-            continue
-        pos = 0
-        while True:
-            match = sprite_pattern.search(text, pos)
-            if not match:
-                break
-            brace = text.find("{", match.start())
-            block, end = _matching_brace_block(text, brace)
-            pos = max(end + 1, match.end())
-            if not block:
-                continue
-            name_match = name_pattern.search(block)
-            tex_match = tex_pattern.search(block)
-            if not name_match:
-                continue
-            name = _normalise_focus_icon(name_match.group(1))
-            if not name.startswith(("GFX_goal", "GFX_focus", "GFX_generic", "GFX_idea", "GFX_portrait")):
-                continue
-            found.add(name)
-            if tex_match:
-                tex_path = _normalise_texture_path(root, tex_match.group(1))
-                if tex_path.exists() and name not in paths:
-                    paths[name] = tex_path
-
-    result = (sorted(found), paths)
+    result = _scan_valid_focus_icon_assets(game_root, mod_root, progress=progress)
     _ICON_SCAN_CACHE[key] = result
     if progress:
         progress(f"Indexed {len(result[0])} focus icon references.", 0.9)
@@ -821,6 +764,14 @@ def scan_focus_icon_assets(
     progress: Callable[[str, float | None], None] | None = None,
 ) -> tuple[list[str], dict[str, Path]]:
     return _scan_gfx_icon_assets(game_root, mod_root, progress=progress)
+
+
+def scan_idea_icon_assets(
+    game_root: Path,
+    mod_root: Path,
+    progress: Callable[[str, float | None], None] | None = None,
+) -> tuple[list[str], dict[str, Path]]:
+    return _scan_valid_idea_icon_assets(game_root, mod_root, progress=progress)
 
 
 def _load_icon_photo(icon_name: str, icon_paths: dict[str, Path], size: tuple[int, int]) -> "ImageTk.PhotoImage | None":
@@ -846,7 +797,7 @@ def _load_icon_photo(icon_name: str, icon_paths: dict[str, Path], size: tuple[in
             canvas.alpha_composite(im, (x, y))
             return ImageTk.PhotoImage(canvas)
     except Exception:
-        return None
+        return load_gfx_photo(icon_name, icon_paths, size)
 
 
 # ---------------------------------------------------------------------------
@@ -1139,7 +1090,9 @@ def _write_country_spirit(
 ) -> tuple[Path, Path, Path]:
     tag = tag.upper()
     idea_id = re.sub(r"[^A-Za-z0-9_\.\-]", "_", idea_id.strip()) or f"{tag}_stateforge_spirit"
-    icon = _normalise_focus_icon(icon or SAFE_IDEA_ICON)
+    icon = _normalise_gfx_name(icon, SAFE_IDEA_ICON)
+    if not icon.startswith("GFX_idea_"):
+        icon = SAFE_IDEA_ICON
     clean_effects = [e for e in effects[:5] if e.modifier.strip() and e.value.strip()]
     ideas_path = mod_root / _SPIRIT_IDEAS_REL
     loc_path = mod_root / _SPIRIT_LOC_REL
@@ -3025,7 +2978,7 @@ class NationalSpiritDialog(tk.Toplevel):
         self.choice = choice
         self.on_created = on_created
         self.effect_rows: list[tuple[tk.StringVar, tk.StringVar]] = []
-        self.icons, self.icon_paths = scan_focus_icon_assets(game_root, mod_root)
+        self.icons, self.icon_paths = scan_idea_icon_assets(game_root, mod_root)
         self.permanent_var = tk.BooleanVar(value=True)
         self.days_var = tk.StringVar(value="365")
         existing = set(_starting_ideas(game_root, mod_root, choice.tag))
@@ -3128,7 +3081,17 @@ class NationalSpiritDialog(tk.Toplevel):
         dark_entry(parent, textvariable=var).pack(fill="x", ipady=3)
 
     def _choose_icon(self):
-        IconPicker(self, self.icons, self.icon_var.get(), lambda icon: self.icon_var.set(_normalise_focus_icon(icon)), icon_paths=self.icon_paths)
+        IconPicker(
+            self,
+            self.icons,
+            self.icon_var.get(),
+            lambda icon: self.icon_var.set(_normalise_gfx_name(icon, SAFE_IDEA_ICON)),
+            icon_paths=self.icon_paths,
+            title="Choose National Spirit Icon",
+            header="In-game idea icon references",
+            help_text="Only GFX_idea_* sprites are shown here because national spirits save their art as picture = GFX_idea_...",
+            normalizer=lambda icon: _normalise_gfx_name(icon, SAFE_IDEA_ICON),
+        )
 
     def _save(self):
         idea_id = re.sub(r"[^A-Za-z0-9_\.\-]", "_", self.idea_id_var.get().strip())
@@ -3139,6 +3102,11 @@ class NationalSpiritDialog(tk.Toplevel):
             days = int(self.days_var.get().strip() or "365")
         except ValueError:
             days = 365
+        icon = _normalise_gfx_name(self.icon_var.get(), SAFE_IDEA_ICON)
+        if not icon.startswith("GFX_idea_"):
+            messagebox.showwarning("Invalid Spirit Icon", "National spirits must use GFX_idea_* icons. Choose an in-game idea icon first.")
+            return
+        self.icon_var.set(icon)
         effects = [NationalSpiritEffect(m.get(), v.get()) for m, v in self.effect_rows if m.get().strip() or v.get().strip()]
         if any(bool(e.modifier.strip()) != bool(e.value.strip()) for e in effects):
             messagebox.showwarning("Incomplete Effect", "Every effect row needs both a modifier and a value.")
@@ -3168,14 +3136,21 @@ class IconPicker(tk.Toplevel):
         current: str,
         on_pick: Callable[[str], None],
         icon_paths: dict[str, Path] | None = None,
+        title: str = "Choose Focus Icon",
+        header: str = "In-game focus icon references",
+        help_text: str = "Only focus-safe sprites are shown. Focus icons must have a matching _shine sprite so HOI4 can render them without missing-sprite errors.",
+        normalizer: Callable[[str], str] = _normalise_focus_icon,
     ):
         super().__init__(parent)
-        self.icons = [_normalise_focus_icon(i) for i in icons]
+        self.normalizer = normalizer
+        self.icons = sorted({self.normalizer(i) for i in icons if self.normalizer(i)})
         self.icon_paths = icon_paths or {}
         self.on_pick = on_pick
-        self.current = _normalise_focus_icon(current)
+        self.current = self.normalizer(current)
+        self.header = header
+        self.help_text = help_text
         self.preview_photo = None
-        apply_window_chrome(self, "Choose Focus Icon")
+        apply_window_chrome(self, title)
         style_stateforge_ttk(self)
         self.geometry("680x660")
         self.minsize(520, 500)
@@ -3186,10 +3161,10 @@ class IconPicker(tk.Toplevel):
         tk.Frame(self, bg=PALETTE.accent, height=3).pack(fill="x")
         body = tk.Frame(self, bg=PALETTE.bg_void, padx=18, pady=16)
         body.pack(fill="both", expand=True)
-        SectionHeader(body, "In-game focus icon references", bg=PALETTE.bg_void).pack(fill="x", pady=(0, 10))
+        SectionHeader(body, self.header, bg=PALETTE.bg_void).pack(fill="x", pady=(0, 10))
         tk.Label(
             body,
-            text="Search icons by GFX name. The preview renders the texture when Pillow can open the game's DDS/TGA/PNG file.",
+            text=self.help_text,
             bg=PALETTE.bg_void, fg=PALETTE.text_dim, font=font(8), wraplength=620, justify="left"
         ).pack(fill="x", pady=(0, 10))
         self.search_var = tk.StringVar(value="")
@@ -3265,7 +3240,7 @@ class IconPicker(tk.Toplevel):
         value = self.listbox.get(sel[0])
         if value.startswith("..."):
             return None
-        return _normalise_focus_icon(value)
+        return self.normalizer(value)
 
     def _render_preview(self):
         self.preview_canvas.delete("all")
