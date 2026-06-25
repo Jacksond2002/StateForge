@@ -9,7 +9,7 @@ builder for custom trees:
 - Create/open a custom mod focus tree.
 - Add focuses visually on a HOI4-style grey canvas.
 - Drag focuses to position them.
-- Edit title, description, icon, cost, prerequisite, and up to 3 effects.
+- Edit title, description, icon, duration, prerequisites, unlock conditions, and stacked effects.
 - Save writes common/national_focus plus localisation.
 """
 
@@ -38,7 +38,7 @@ from clausewitz_text import (
     find_nested_block, find_block, insert_into_block, ensure_balanced,
     is_backup_file, safe_backup_file, quarantine_live_backups,
     FocusValidator, detect_placeholder_values,
-    HOI4_INVALID_EFFECTS, HOI4_PLACEHOLDER_VALUES,
+    HOI4_INVALID_EFFECTS, HOI4_PLACEHOLDER_VALUES, validate_date,
 )
 from mod_guard import guard_path
 from ui_theme import (
@@ -83,6 +83,39 @@ HOI4_NODE_LOCKED = "#242317"
 HOI4_NODE_READY = "#343a25"
 HOI4_NODE_SELECTED = "#6e5a2d"
 HOI4_NODE_BAD = "#813c2f"
+MAX_FOCUS_EFFECTS = 6
+MAX_FOCUS_AVAILABLE_CONDITIONS = 5
+
+
+FOCUS_AVAILABLE_TYPES = [
+    "has_war",
+    "has_war_with",
+    "not_at_war",
+    "date_after",
+    "has_country_flag",
+    "has_global_flag",
+    "controls_state",
+    "owns_state",
+    "custom_trigger_text",
+]
+
+FOCUS_AVAILABLE_HELP = {
+    "has_war": "Focus can be taken only while the country is at war.",
+    "has_war_with": "Focus can be taken only while at war with the selected tag.",
+    "not_at_war": "Focus can be taken only while the country is at peace.",
+    "date_after": "Focus unlocks after the campaign date passes YYYY.M.D.",
+    "has_country_flag": "Focus unlocks after this country flag exists.",
+    "has_global_flag": "Focus unlocks after this global flag exists.",
+    "controls_state": "Focus requires this country to control a state ID.",
+    "owns_state": "Focus requires this country to own a state ID.",
+    "custom_trigger_text": "Write raw HOI4 trigger lines inside available = { }.",
+}
+
+
+@dataclass
+class FocusCondition:
+    condition_type: str
+    value: str
 
 
 @dataclass
@@ -101,6 +134,7 @@ class FocusNode:
     cost: int = 10
     icon: str = "GFX_goal_generic_construct_civilian"
     prerequisite: str = ""
+    available: list[FocusCondition] = field(default_factory=list)
     effects: list[FocusEffect] = field(default_factory=list)
 
 
@@ -475,6 +509,89 @@ def _find_focus_files(root: Path, tag: str) -> list[Path]:
     return [path for _rank, path in sorted(ranked, key=lambda item: item[0])]
 
 
+def _first_state_id(value: str) -> str:
+    m = re.search(r"\d+", value or "")
+    return m.group(0) if m else "0"
+
+
+def _duration_days_from_cost(cost: int) -> int:
+    return max(0, int(cost) * 7)
+
+
+def _cost_from_duration_days(days: str | int) -> int:
+    try:
+        value = int(str(days).strip())
+    except (TypeError, ValueError):
+        value = 70
+    value = max(0, min(3650, value))
+    if value == 0:
+        return 0
+    return max(1, round(value / 7))
+
+
+def _parse_available_conditions(block: str) -> list[FocusCondition]:
+    available = (_extract_blocks(block, "available") or [""])[0]
+    if not available.strip():
+        return []
+    conditions: list[FocusCondition] = []
+    has_not_war = bool(re.search(r"\bNOT\s*=\s*\{\s*has_war\s*=\s*yes\s*\}", available, re.IGNORECASE | re.DOTALL))
+    if has_not_war:
+        conditions.append(FocusCondition("not_at_war", "yes"))
+    if not has_not_war and re.search(r"\bhas_war\s*=\s*yes\b", available, re.IGNORECASE):
+        conditions.append(FocusCondition("has_war", "yes"))
+    war_tag = _first(r"\bhas_war_with\s*=\s*([A-Z0-9_]{2,4})", available, "")
+    if war_tag:
+        conditions.append(FocusCondition("has_war_with", war_tag.upper()))
+    date_value = _first(r"\bdate\s*(?:>|>=|=)\s*([0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2})", available, "")
+    if date_value:
+        conditions.append(FocusCondition("date_after", date_value))
+    country_flag = _first(r"\bhas_country_flag\s*=\s*([A-Za-z0-9_.\-]+)", available, "")
+    if country_flag:
+        conditions.append(FocusCondition("has_country_flag", country_flag))
+    global_flag = _first(r"\bhas_global_flag\s*=\s*([A-Za-z0-9_.\-]+)", available, "")
+    if global_flag:
+        conditions.append(FocusCondition("has_global_flag", global_flag))
+    controls_state = _first(r"\bcontrols_state\s*=\s*(\d+)", available, "")
+    if controls_state:
+        conditions.append(FocusCondition("controls_state", controls_state))
+    owns_state = _first(r"\bowns_state\s*=\s*(\d+)", available, "")
+    if owns_state:
+        conditions.append(FocusCondition("owns_state", owns_state))
+    if not conditions and available.strip():
+        conditions.append(FocusCondition("custom_trigger_text", available.strip()))
+    return conditions[:MAX_FOCUS_AVAILABLE_CONDITIONS]
+
+
+def _focus_available_lines(node: FocusNode) -> list[str]:
+    lines: list[str] = []
+    for condition in node.available[:MAX_FOCUS_AVAILABLE_CONDITIONS]:
+        kind = (condition.condition_type or "").strip()
+        value = (condition.value or "").strip()
+        if not kind or not value:
+            continue
+        if kind == "has_war":
+            lines.append("\t\t\thas_war = yes")
+        elif kind == "has_war_with":
+            lines.append(f"\t\t\thas_war_with = {value.upper()}")
+        elif kind == "not_at_war":
+            lines.append("\t\t\tNOT = { has_war = yes }")
+        elif kind == "date_after":
+            lines.append(f"\t\t\tdate > {value}")
+        elif kind == "has_country_flag":
+            lines.append(f"\t\t\thas_country_flag = {value}")
+        elif kind == "has_global_flag":
+            lines.append(f"\t\t\thas_global_flag = {value}")
+        elif kind == "controls_state":
+            lines.append(f"\t\t\tcontrols_state = {_first_state_id(value)}")
+        elif kind == "owns_state":
+            lines.append(f"\t\t\towns_state = {_first_state_id(value)}")
+        else:
+            for raw_line in value.splitlines():
+                if raw_line.strip():
+                    lines.append(f"\t\t\t{raw_line.strip()}")
+    return lines
+
+
 def _matching_brace_block(text: str, start_brace_index: int) -> tuple[str, int]:
     depth = 0
     in_string = False
@@ -562,6 +679,7 @@ def parse_focus_file(path: Path, tag: str, game_root: Path, mod_root: Path) -> F
         prereq = ""
         if prereq_block:
             prereq = _first(r"\bfocus\s*=\s*([A-Za-z0-9_\.\-]+)", prereq_block[0], "")
+        available = _parse_available_conditions(block)
         effects: list[FocusEffect] = []
         rewards = _extract_blocks(block, "completion_reward")
         if rewards:
@@ -578,7 +696,7 @@ def parse_focus_file(path: Path, tag: str, game_root: Path, mod_root: Path) -> F
             focus_id=focus_id,
             title=loc.get(focus_id, focus_id),
             description=loc.get(f"{focus_id}_desc", ""),
-            x=x, y=y, cost=cost, icon=icon, prerequisite=prereq, effects=effects,
+            x=x, y=y, cost=cost, icon=icon, prerequisite=prereq, available=available, effects=effects,
         ))
     return FocusTreeDocument(tag=tag, tree_id=tree_id, file_path=path, nodes=nodes, source_note="Loaded existing focus tree file")
 
@@ -613,13 +731,18 @@ def build_focus_text(doc: FocusTreeDocument) -> str:
                 f"\t\t\tfocus = {node.prerequisite.strip()}",
                 "\t\t}",
             ])
+        available_lines = _focus_available_lines(node)
+        if available_lines:
+            lines.append("\t\tavailable = {")
+            lines.extend(available_lines)
+            lines.append("\t\t}")
         # Only emit completion_reward when there is at least one valid
         # effect line. An empty `completion_reward = { }` block is not
         # invalid syntax to the parser, but HOI4 logs an "empty block"
         # warning for it and it is never something a real focus needs --
         # vanilla focuses with no reward simply omit the key entirely.
         reward_lines: list[str] = []
-        for effect in node.effects[:3]:
+        for effect in node.effects[:MAX_FOCUS_EFFECTS]:
             cmd = effect.command.strip()
             val = effect.value.strip()
             if not cmd or not val:
@@ -2591,7 +2714,8 @@ class FocusTreeEditor(tk.Toplevel):
         self._field("Description", node.description, lambda v: self._update_node(node, "description", v), multiline=True)
         self._field("X", str(node.x), lambda v: self._set_int(node, "x", v, self.min_grid, self.max_grid))
         self._field("Y", str(node.y), lambda v: self._set_int(node, "y", v, self.min_grid, self.max_grid))
-        self._field("Cost", str(node.cost), lambda v: self._set_int(node, "cost", v, 0, 365))
+        self._field("Duration days (completion length)", str(_duration_days_from_cost(node.cost)), lambda v: self._set_duration_days(node, v))
+        self._field("HOI4 cost / weeks", str(node.cost), lambda v: self._set_int(node, "cost", v, 0, 521))
 
         icon_panel = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel_alt, padx=8, pady=8)
         icon_panel.pack(fill="x", padx=8, pady=8)
@@ -2630,6 +2754,8 @@ class FocusTreeEditor(tk.Toplevel):
         pre_var.trace_add("write", lambda *_: self._update_node(node, "prerequisite", pre_var.get()))
 
         tk.Frame(self.inspect_body, bg=PALETTE.border, height=1).pack(fill="x", padx=8, pady=10)
+        self._build_available_editor(node)
+        tk.Frame(self.inspect_body, bg=PALETTE.border, height=1).pack(fill="x", padx=8, pady=10)
         self._build_effects_editor(node)
 
         FancyButton(self.inspect_body, text="DELETE FOCUS", command=self._delete_selected,
@@ -2637,13 +2763,67 @@ class FocusTreeEditor(tk.Toplevel):
                     border_color=PALETTE.accent_danger, height_px=36, font_size=9,
                     min_width_px=140).pack(fill="x", padx=8, pady=(10, 4))
 
+    def _build_available_editor(self, node: FocusNode):
+        panel = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel_alt, padx=8, pady=8)
+        panel.pack(fill="x", padx=8, pady=6)
+        tk.Label(panel, text=f"AVAILABLE / UNLOCK CONDITIONS (MAX {MAX_FOCUS_AVAILABLE_CONDITIONS})",
+                 bg=PALETTE.bg_panel_alt, fg=PALETTE.text_secondary,
+                 font=font(8, "bold")).pack(anchor="w", pady=(0, 6))
+
+        for i in range(MAX_FOCUS_AVAILABLE_CONDITIONS):
+            condition = node.available[i] if i < len(node.available) else FocusCondition("", "")
+            row = tk.Frame(panel, bg=PALETTE.bg_panel_alt)
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text=f"#{i+1}", bg=PALETTE.bg_panel_alt, fg=PALETTE.text_dim,
+                     font=font(8, "bold"), width=3).pack(side="left")
+            type_var = tk.StringVar(value=condition.condition_type)
+            value_var = tk.StringVar(value=condition.value)
+            combo = ttk.Combobox(row, textvariable=type_var, values=FOCUS_AVAILABLE_TYPES,
+                                 style="StateForge.TCombobox", width=22)
+            combo.pack(side="left", padx=(4, 4))
+            val_entry = dark_entry(row, textvariable=value_var, width=14)
+            val_entry.pack(side="left", fill="x", expand=True, ipady=2)
+
+            help_lbl = tk.Label(panel, text=FOCUS_AVAILABLE_HELP.get(condition.condition_type, ""),
+                                bg=PALETTE.bg_panel_alt, fg=PALETTE.text_dim,
+                                font=font(7), wraplength=340, justify="left")
+            help_lbl.pack(fill="x", pady=(0, 2))
+
+            def sync(idx=i, tv=type_var, vv=value_var):
+                self._set_available_condition(idx, tv.get(), vv.get())
+
+            def on_pick(_e=None, tv=type_var, vv=value_var, idx=i, hl=help_lbl):
+                defaults = {
+                    "has_war": "yes",
+                    "has_war_with": "GER",
+                    "not_at_war": "yes",
+                    "date_after": "1939.1.1",
+                    "has_country_flag": f"{self.doc.tag}_chain_flag",
+                    "has_global_flag": f"{self.doc.tag}_global_chain_flag",
+                    "controls_state": "10",
+                    "owns_state": "10",
+                    "custom_trigger_text": "always = yes",
+                }
+                if not vv.get().strip():
+                    vv.set(defaults.get(tv.get(), ""))
+                hl.config(text=FOCUS_AVAILABLE_HELP.get(tv.get().strip(), ""))
+                self._set_available_condition(idx, tv.get(), vv.get())
+
+            combo.bind("<<ComboboxSelected>>", on_pick)
+            type_var.trace_add("write", lambda *_args, s=sync: s())
+            value_var.trace_add("write", lambda *_args, s=sync: s())
+
+        tk.Label(panel, text="These write into available = { }, so they gate whether the focus can be started.",
+                 bg=PALETTE.bg_panel_alt, fg=PALETTE.text_dim, font=font(8), wraplength=340,
+                 justify="left").pack(fill="x", pady=(6, 0))
+
     def _build_effects_editor(self, node: FocusNode):
         panel = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel_alt, padx=8, pady=8)
         panel.pack(fill="x", padx=8, pady=6)
-        tk.Label(panel, text="COMPLETION EFFECTS (MAX 3)", bg=PALETTE.bg_panel_alt,
+        tk.Label(panel, text=f"COMPLETION EFFECTS (MAX {MAX_FOCUS_EFFECTS})", bg=PALETTE.bg_panel_alt,
                  fg=PALETTE.text_secondary, font=font(8, "bold")).pack(anchor="w", pady=(0, 6))
 
-        for i in range(3):
+        for i in range(MAX_FOCUS_EFFECTS):
             effect = node.effects[i] if i < len(node.effects) else FocusEffect("", "")
             row = tk.Frame(panel, bg=PALETTE.bg_panel_alt)
             row.pack(fill="x", pady=4)
@@ -2694,8 +2874,28 @@ class FocusTreeEditor(tk.Toplevel):
         while len(node.effects) <= idx:
             node.effects.append(FocusEffect("", ""))
         node.effects[idx] = FocusEffect(command.strip(), value.strip())
-        node.effects = [e for e in node.effects[:3] if e.command.strip() or e.value.strip()]
+        node.effects = [e for e in node.effects[:MAX_FOCUS_EFFECTS] if e.command.strip() or e.value.strip()]
         self.dirty = True
+
+    def _set_available_condition(self, idx: int, condition_type: str, value: str):
+        node = self.selected
+        if not node:
+            return
+        while len(node.available) <= idx:
+            node.available.append(FocusCondition("", ""))
+        node.available[idx] = FocusCondition(condition_type.strip(), value.strip())
+        node.available = [
+            c for c in node.available[:MAX_FOCUS_AVAILABLE_CONDITIONS]
+            if c.condition_type.strip() or c.value.strip()
+        ]
+        self.dirty = True
+
+    def _set_duration_days(self, node: FocusNode, value: str):
+        cost = _cost_from_duration_days(value)
+        if node.cost != cost:
+            node.cost = cost
+            self.dirty = True
+            self._draw_tree()
 
     def _update_node(self, node: FocusNode, attr: str, value):
         setattr(node, attr, value)
@@ -2892,8 +3092,8 @@ class FocusTreeEditor(tk.Toplevel):
                 issues.append(f"Focus ID has invalid characters: {node.focus_id}")
             if (node.icon or "").endswith("_shine"):
                 issues.append(f"{node.focus_id} uses a _shine icon. Pick the base icon instead.")
-            if len(node.effects) > 3:
-                issues.append(f"{node.focus_id} has more than 3 effects.")
+            if len(node.effects) > MAX_FOCUS_EFFECTS:
+                issues.append(f"{node.focus_id} has more than {MAX_FOCUS_EFFECTS} effects.")
             for effect in node.effects:
                 if bool(effect.command.strip()) != bool(effect.value.strip()):
                     issues.append(f"{node.focus_id} has an incomplete effect row.")
@@ -2903,6 +3103,23 @@ class FocusTreeEditor(tk.Toplevel):
                 # Check for placeholder values in effects
                 for ph in detect_placeholder_values(f"{bad_cmd} = {effect.value}"):
                     issues.append(f"{node.focus_id} effect contains unfilled placeholder '{ph}' — replace before saving.")
+            if len(node.available) > MAX_FOCUS_AVAILABLE_CONDITIONS:
+                issues.append(f"{node.focus_id} has more than {MAX_FOCUS_AVAILABLE_CONDITIONS} available conditions.")
+            for condition in node.available:
+                kind = condition.condition_type.strip()
+                value = condition.value.strip()
+                if bool(kind) != bool(value):
+                    issues.append(f"{node.focus_id} has an incomplete available/unlock condition row.")
+                if kind and kind not in FOCUS_AVAILABLE_TYPES:
+                    issues.append(f"{node.focus_id} has unknown available condition '{kind}'.")
+                if kind == "date_after" and value and not validate_date(value):
+                    issues.append(f"{node.focus_id} has invalid unlock date '{value}'. Use YYYY.M.D like 1939.1.1.")
+                if kind == "has_war_with" and value and not re.fullmatch(r"[A-Z0-9_]{2,4}", value.upper()):
+                    issues.append(f"{node.focus_id} has invalid war target tag '{value}'.")
+                if kind in {"controls_state", "owns_state"} and value and not re.search(r"\d+", value):
+                    issues.append(f"{node.focus_id} state condition needs a numeric state ID.")
+                for ph in detect_placeholder_values(f"{kind} = {value}"):
+                    issues.append(f"{node.focus_id} available condition contains unfilled placeholder '{ph}' — replace before saving.")
             if node.prerequisite and node.prerequisite not in seen and node.prerequisite not in {n.focus_id for n in self.doc.nodes}:
                 issues.append(f"{node.focus_id} has a missing prerequisite: {node.prerequisite}")
         return issues

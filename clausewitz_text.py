@@ -602,6 +602,7 @@ HOI4_COUNTRY_TRIGGERS: dict[str, tuple[str, str]] = {
     "has_subject": ("tag", "True if TAG is a subject of this country."),
     # Territory
     "controls_state": ("state_id", "True if this country controls (occupies) state_id."),
+    "controls_province": ("province_id", "True if this country controls the exact province ID."),
     "owns_state": ("state_id", "True if this country owns state_id."),
     "has_full_control_of_state": ("state_id", "True if this country both owns AND controls state_id."),
     "is_neighbor_of": ("tag", "True if this country shares a land or sea border with TAG."),
@@ -1191,6 +1192,13 @@ class EventValidator(GlobalValidator):
             for block in _extract_blocks(text, event_type):
                 event_id = _first_re(r"\bid\s*=\s*(\S+)", block)
                 loc = f"{event_type} '{event_id}'" if event_id else f"unnamed {event_type}"
+                is_event_call = (
+                    event_id
+                    and not re.search(r"\b(title|desc|picture|option|trigger|is_triggered_only|mean_time_to_happen)\s*=", block)
+                    and re.search(r"\b(days|hours)\s*=", block)
+                )
+                if is_event_call:
+                    continue
 
                 if event_id and "." not in event_id:
                     issues.append(ValidationIssue(

@@ -41,7 +41,7 @@ from clausewitz_text import (
     find_nested_block, find_block, insert_into_block, ensure_balanced,
     matching_brace_end, is_backup_file, safe_backup_file,
     EventValidator, DecisionValidator, detect_placeholder_values,
-    HOI4_INVALID_EFFECTS, HOI4_PLACEHOLDER_VALUES,
+    HOI4_INVALID_EFFECTS, HOI4_PLACEHOLDER_VALUES, validate_date,
 )
 from mod_guard import guard_path
 from ui_theme import (
@@ -81,6 +81,20 @@ NODE_W = 190
 NODE_H = 92
 CANVAS_W = 3400
 CANVAS_H = 2200
+MAX_EVENT_OPTIONS = 5
+MAX_ACTION_EXTRA_EFFECTS = 5
+
+EVENT_TYPES = ["country_event", "news_event"]
+EVENT_TRIGGER_MODES = ["manual", "date"]
+YES_NO = ["yes", "no"]
+
+GENERATION_RULES = [
+    "StateForge writes only mod files and backs up existing mod files first.",
+    "Manual or linked events stay is_triggered_only = yes so they only fire from focuses, decisions, or other events.",
+    "Date-triggered events use fire_only_once + mean_time_to_happen and keep their date guard in trigger = { }.",
+    "Decision visible/available wires only accept Trigger nodes; complete wires can stack Actions, Events, or Trigger chains.",
+    "Placeholders and known-invalid HOI4 commands are blocked before files are written.",
+]
 
 
 @dataclass
@@ -127,6 +141,8 @@ class ChainDocument:
 
 ACTION_TYPES = [
     "transfer_state",
+    "peace_and_transfer_states",
+    "conditional_white_peace",
     "declare_war",
     "white_peace",
     "add_political_power",
@@ -137,8 +153,11 @@ ACTION_TYPES = [
     "remove_ideas",
     "set_country_flag",
     "clear_country_flag",
+    "set_global_flag",
+    "clear_global_flag",
     "country_event",
     "news_event",
+    "every_country_event",
     "create_wargoal",
     "puppet",
     "annex_country",
@@ -156,10 +175,15 @@ ACTION_TYPES = [
 
 TRIGGER_TYPES = [
     "controls_state",
+    "controls_province",
     "owns_state",
+    "has_full_control_of_state",
     "at_war",
+    "not_at_war",
     "has_war",
     "has_country_flag",
+    "has_global_flag",
+    "date_after",
     "has_government",
     "has_idea",
     "has_tech",
@@ -178,6 +202,8 @@ TRIGGER_TYPES = [
 CONNECTION_HELP: dict[str, str] = {
     # Action types
     "transfer_state":           "Moves ownership AND controller of a state to another country.",
+    "peace_and_transfer_states": "Stacks white peace and one or more state transfers in a single option/effect.",
+    "conditional_white_peace":   "Checks province control first, then white-peaces two countries if the condition passes.",
     "declare_war":              "Forces a country to declare war, using a specified war goal type.",
     "white_peace":              "Ends a war between two countries with no territorial changes.",
     "add_political_power":      "Grants or removes political power from a country.",
@@ -188,8 +214,11 @@ CONNECTION_HELP: dict[str, str] = {
     "remove_ideas":             "Removes an existing national spirit or idea.",
     "set_country_flag":         "Sets a hidden scripted flag on a country (for tracking chain state).",
     "clear_country_flag":       "Clears a previously set country flag.",
+    "set_global_flag":          "Sets a hidden flag visible to every country and event scope.",
+    "clear_global_flag":        "Clears a hidden global flag.",
     "country_event":            "Fires a specific event for a country after an optional delay.",
     "news_event":               "Fires a news event (appears as a news popup for all majors).",
+    "every_country_event":      "Runs through every country that passes a limit and fires a country event for each one.",
     "create_wargoal":           "Adds a war goal to a country's justify-war list against a target.",
     "puppet":                   "Makes a country a puppet of another country.",
     "annex_country":            "Annexes a country, absorbing all its states and manpower.",
@@ -205,10 +234,15 @@ CONNECTION_HELP: dict[str, str] = {
     "custom_effect_text":       "Write raw HOI4 Clausewitz script effects directly.",
     # Trigger types
     "controls_state":           "Passes if a country controls (occupies) a specific state.",
+    "controls_province":        "Passes if a country controls a specific province ID.",
     "owns_state":               "Passes if a country legally owns a specific state.",
+    "has_full_control_of_state": "Passes if a country both owns and controls a state.",
     "at_war":                   "Passes if country A is currently at war with country B.",
+    "not_at_war":               "Passes if the selected country is not currently in any war.",
     "has_war":                  "Passes if the country is currently in any war.",
     "has_country_flag":         "Passes if a specific scripted flag has been set on the country.",
+    "has_global_flag":          "Passes if a specific global flag has been set.",
+    "date_after":               "Passes once the campaign date is after the selected date.",
     "has_government":           "Passes if the country's ruling ideology matches (e.g. fascism).",
     "has_idea":                 "Passes if the country currently has a specific idea/spirit.",
     "has_tech":                 "Passes if the country has researched a specific technology.",
@@ -281,6 +315,32 @@ def _backup_file(path: Path, mod_root: Path | None = None) -> Path | None:
 
 def _escape_loc(value: str) -> str:
     return (value or "").replace('"', "'").replace("\n", "\\n")
+
+
+def _yes_no(value: Any, default: str = "no") -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    text = str(value or "").strip().lower()
+    if text in {"yes", "true", "1", "on"}:
+        return "yes"
+    if text in {"no", "false", "0", "off"}:
+        return "no"
+    return default
+
+
+def _int_text(value: Any, default: str = "1", low: int = 0, high: int = 36500) -> str:
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        parsed = int(default)
+    parsed = max(low, min(high, parsed))
+    return str(parsed)
+
+
+def _generation_rule_lines(comment_prefix: str = "# ") -> list[str]:
+    lines = [f"{comment_prefix}Generated by StateForge Event / Decision Chain Editor", f"{comment_prefix}Generation rules:"]
+    lines.extend(f"{comment_prefix}- {rule}" for rule in GENERATION_RULES)
+    return lines
 
 
 def _center_crop_to_aspect(im, aspect: float):
@@ -826,8 +886,10 @@ def load_saved_chain_document(game_root: Path, mod_root: Path, tag: str, display
 
     option_blocks: dict[str, list[str]] = {}
     pending_event_links: list[tuple[ChainNode, int, str]] = []
-    event_blocks = _extract_blocks(text, "country_event")
-    for idx, block in enumerate(event_blocks, start=1):
+    event_blocks: list[tuple[str, str]] = []
+    for event_type in EVENT_TYPES:
+        event_blocks.extend((event_type, block) for block in _extract_blocks(text, event_type))
+    for idx, (event_type, block) in enumerate(event_blocks, start=1):
         event_id = _first(r"\bid\s*=\s*([A-Za-z0-9_.\-]+)", block, f"{namespace}.{idx}")
         event_number = _event_number_from_id(event_id, namespace, idx)
         title_key = _first(r"\btitle\s*=\s*([A-Za-z0-9_.\-]+)", block, "")
@@ -838,14 +900,21 @@ def load_saved_chain_document(game_root: Path, mod_root: Path, tag: str, display
         picture = _first(r"\bpicture\s*=\s*([A-Za-z0-9_.\-]+)", block, "GFX_report_event_001")
         picture_path = _resolve_sprite_texture(game_root, mod_root, picture)
         timeout = _first(r"\btimeout_days\s*=\s*(\d+)", block, "")
+        trigger_date = _first(r"\bdate\s*(?:>|>=|=)\s*([0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2})", trigger_block, "")
+        mtth_block = (_extract_blocks(block, "mean_time_to_happen") or [""])[0]
+        mtth_days = _first(r"\bdays\s*=\s*(\d+)", mtth_block, "1")
+        triggered_only = _first(r"\bis_triggered_only\s*=\s*(yes|no)", block, "yes").lower()
+        trigger_mode = "date" if trigger_date or triggered_only == "no" else "manual"
+        fire_once = _first(r"\bfire_only_once\s*=\s*(yes|no)", block, "yes")
         opts: list[str] = []
         opt_blocks = _extract_blocks(block, "option")
-        for opt_idx, opt_block in enumerate(opt_blocks[:3], start=1):
+        for opt_idx, opt_block in enumerate(opt_blocks[:MAX_EVENT_OPTIONS], start=1):
             name_key = _first(r"\bname\s*=\s*([A-Za-z0-9_.\-]+)", opt_block, "")
             opts.append(loc.get(name_key, name_key or f"Option {opt_idx}"))
         if not opts:
             opts = ["Option A"]
         node = ChainNode(uid, "event", loc.get(title_key, title_key or f"Event {event_number}"), 260, 120 + (idx - 1) * 150, {
+            "event_type": event_type,
             "receiver": receiver,
             "event_title": loc.get(title_key, title_key or f"Event {event_number}"),
             "event_desc": loc.get(desc_key, ""),
@@ -853,13 +922,17 @@ def load_saved_chain_document(game_root: Path, mod_root: Path, tag: str, display
             "event_number": str(event_number),
             "event_id": event_id,
             "options": opts,
+            "trigger_mode": trigger_mode,
+            "trigger_date": trigger_date,
+            "mean_time_days": mtth_days,
+            "fire_only_once": fire_once,
         })
         if timeout:
             node.data["event_timeout_days"] = timeout
         if picture_path:
             node.data["event_picture_path"] = str(picture_path)
         doc.nodes.append(node)
-        option_blocks[node.uid] = opt_blocks[:3]
+        option_blocks[node.uid] = opt_blocks[:MAX_EVENT_OPTIONS]
 
     event_by_id = {_event_id(doc, n): n for n in doc.nodes if n.kind == "event"}
     for node in [n for n in doc.nodes if n.kind == "event"]:
@@ -868,7 +941,7 @@ def load_saved_chain_document(game_root: Path, mod_root: Path, tag: str, display
             for event_id, target in event_by_id.items():
                 if event_id == _event_id(doc, node):
                     continue
-                if re.search(rf"\bcountry_event\s*=\s*\{{[^{{}}]*\bid\s*=\s*{re.escape(event_id)}\b", opt_block, re.IGNORECASE | re.DOTALL):
+                if re.search(rf"\b(?:country_event|news_event)\s*=\s*\{{[^{{}}]*\bid\s*=\s*{re.escape(event_id)}\b", opt_block, re.IGNORECASE | re.DOTALL):
                     node.links.append({"output": f"option_{opt_idx}", "target": target.uid})
                     linked = True
                     break
@@ -939,7 +1012,7 @@ def load_existing_country_event_document(
             desc_key = _first(r"\bdesc\s*=\s*([A-Za-z0-9_.\-]+)", block, "")
             picture = _first(r"\bpicture\s*=\s*([A-Za-z0-9_.\-]+)", block, "GFX_report_event_001")
             option_keys: list[str] = []
-            for opt_block in _extract_blocks(block, "option")[:3]:
+            for opt_block in _extract_blocks(block, "option")[:MAX_EVENT_OPTIONS]:
                 option_keys.append(_first(r"\bname\s*=\s*([A-Za-z0-9_.\-]+)", opt_block, ""))
             loc_keys.update(k for k in [title_key, desc_key, *option_keys] if k)
             uid = _safe_id(f"external_{event_id.replace('.', '_')}", _next_uid_from_nodes(doc.nodes, "external_event"))
@@ -970,7 +1043,7 @@ def load_existing_country_event_document(
         node.data["event_title"] = node.title
         node.data["event_desc"] = loc.get(desc_key, desc_key or "")
         opts = [loc.get(k, k) for k in option_keys if k]
-        node.data["options"] = opts[:3] or ["Option A"]
+        node.data["options"] = opts[:MAX_EVENT_OPTIONS] or ["Option A"]
 
     _load_saved_focus_hooks(game_root, mod_root, doc)
     return doc
@@ -1102,12 +1175,33 @@ def _build_action_effect(
             single = _state_name_to_id(d.get("state", "0"))
             state_ids = [single]
         for sid in state_ids:
-            lines.extend([
-                f"{ind}{sid} = {{",
-                f"{ind}\tset_state_owner = {to_tag}",
-                f"{ind}\tset_state_controller = {to_tag}",
-                f"{ind}}}",
-            ])
+            lines.extend(_country_effect_lines(ind, to_tag, current_scope, [f"transfer_state = {sid}"]))
+    elif t == "peace_and_transfer_states":
+        a = _safe_id(d.get("country_a", doc.tag).upper(), doc.tag)
+        b = _safe_id(d.get("country_b", "POL").upper(), "POL")
+        to_tag = _safe_id(d.get("to_tag", doc.tag).upper(), doc.tag)
+        state_ids = d.get("states", [])
+        if not state_ids:
+            single = _state_name_to_id(d.get("state", "0"))
+            state_ids = [single]
+        lines.extend(_country_effect_lines(ind, a, current_scope, [f"white_peace = {b}"]))
+        for sid in state_ids:
+            lines.extend(_country_effect_lines(ind, to_tag, current_scope, [f"transfer_state = {sid}"]))
+    elif t == "conditional_white_peace":
+        controller = _safe_id(d.get("controller", doc.tag).upper(), doc.tag)
+        province = _int_text(d.get("province", "0"), "0", 0, 999999)
+        a = _safe_id(d.get("country_a", doc.tag).upper(), doc.tag)
+        b = _safe_id(d.get("country_b", "POL").upper(), "POL")
+        lines.extend([
+            f"{ind}if = {{",
+            f"{ind}\tlimit = {{",
+            f"{ind}\t\t{controller} = {{",
+            f"{ind}\t\t\tcontrols_province = {province}",
+            f"{ind}\t\t}}",
+            f"{ind}\t}}",
+        ])
+        lines.extend(_country_effect_lines(ind + "\t", a, current_scope, [f"white_peace = {b}"]))
+        lines.append(f"{ind}}}")
     elif t == "declare_war":
         attacker = _safe_id(d.get("attacker", doc.tag).upper(), doc.tag)
         defender = _safe_id(d.get("defender", "POL").upper(), "POL")
@@ -1140,6 +1234,12 @@ def _build_action_effect(
         tag = _safe_id(d.get("target", doc.tag).upper(), doc.tag)
         flag = _safe_id(d.get("flag", f"{doc.tag}_chain_flag"), f"{doc.tag}_chain_flag")
         lines.extend(_country_effect_lines(ind, tag, current_scope, [f"set_country_flag = {flag}"]))
+    elif t == "set_global_flag":
+        flag = _safe_id(d.get("flag", f"{doc.tag}_global_chain_flag"), f"{doc.tag}_global_chain_flag")
+        lines.append(f"{ind}set_global_flag = {flag}")
+    elif t == "clear_global_flag":
+        flag = _safe_id(d.get("flag", f"{doc.tag}_global_chain_flag"), f"{doc.tag}_global_chain_flag")
+        lines.append(f"{ind}clr_global_flag = {flag}")
     elif t == "country_event":
         target = _safe_id(d.get("target", doc.tag).upper(), doc.tag)
         ev = d.get("event_id", f"{doc.namespace}.1")
@@ -1149,6 +1249,19 @@ def _build_action_effect(
         ev = d.get("event_id", "news_event_id_here")
         days = d.get("days", "1") or "1"
         lines.append(f"{ind}news_event = {{ id = {ev} days = {days} }}")
+    elif t == "every_country_event":
+        ev = d.get("event_id", f"{doc.namespace}.1") or f"{doc.namespace}.1"
+        days = _int_text(d.get("days", "1"), "1", 0, 36500)
+        limit = (d.get("limit", "always = yes") or "always = yes").strip()
+        lines.extend([f"{ind}every_country = {{", f"{ind}\tlimit = {{"])
+        for line in limit.splitlines():
+            if line.strip():
+                lines.append(f"{ind}\t\t{line.strip()}")
+        lines.extend([
+            f"{ind}\t}}",
+            f"{ind}\tcountry_event = {{ id = {ev} days = {days} }}",
+            f"{ind}}}",
+        ])
     elif t == "add_stability":
         tag = _safe_id(d.get("target", doc.tag).upper(), doc.tag)
         amount = d.get("amount", "0.05") or "0.05"
@@ -1234,8 +1347,8 @@ def _build_action_effect(
         custom = d.get("custom", "# custom effect here") or "# custom effect here"
         for line in custom.splitlines():
             lines.append(f"{ind}{line}")
-    # Extra raw effects (extra_effect_1 / extra_effect_2 / extra_effect_3)
-    for i in range(1, 4):
+    # Extra raw effects (extra_effect_1 / ... / extra_effect_N)
+    for i in range(1, MAX_ACTION_EXTRA_EFFECTS + 1):
         extra = d.get(f"extra_effect_{i}", "").strip()
         if extra:
             for line in extra.splitlines():
@@ -1252,18 +1365,35 @@ def _build_trigger_limit(doc: ChainDocument, trigger: ChainNode, depth: int = 3)
         state_id = _state_name_to_id(d.get("state", "0"))
         tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
         lines.extend([f"{ind}{state_id} = {{", f"{ind}\tis_controlled_by = {tag}", f"{ind}}}"])
+    elif t == "controls_province":
+        province = _int_text(d.get("province", "0"), "0", 0, 999999)
+        tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
+        lines.extend([f"{ind}{tag} = {{", f"{ind}\tcontrols_province = {province}", f"{ind}}}"])
     elif t == "owns_state":
         state_id = _state_name_to_id(d.get("state", "0"))
         tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
         lines.extend([f"{ind}{state_id} = {{", f"{ind}\tis_owned_by = {tag}", f"{ind}}}"])
+    elif t == "has_full_control_of_state":
+        state_id = _state_name_to_id(d.get("state", "0"))
+        tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
+        lines.extend([f"{ind}{tag} = {{", f"{ind}\thas_full_control_of_state = {state_id}", f"{ind}}}"])
     elif t == "at_war":
         a = _safe_id(d.get("country_a", doc.tag).upper(), doc.tag)
         b = _safe_id(d.get("country_b", "POL").upper(), "POL")
         lines.extend([f"{ind}{a} = {{", f"{ind}\thas_war_with = {b}", f"{ind}}}"])
+    elif t == "not_at_war":
+        tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
+        lines.extend([f"{ind}{tag} = {{", f"{ind}\tNOT = {{ has_war = yes }}", f"{ind}}}"])
     elif t == "has_country_flag":
         tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
         flag = _safe_id(d.get("flag", f"{doc.tag}_chain_flag"), f"{doc.tag}_chain_flag")
         lines.extend([f"{ind}{tag} = {{", f"{ind}\thas_country_flag = {flag}", f"{ind}}}"])
+    elif t == "has_global_flag":
+        flag = _safe_id(d.get("flag", f"{doc.tag}_global_chain_flag"), f"{doc.tag}_global_chain_flag")
+        lines.append(f"{ind}has_global_flag = {flag}")
+    elif t == "date_after":
+        date_value = d.get("date", "1939.1.1") or "1939.1.1"
+        lines.append(f"{ind}date > {date_value}")
     elif t == "has_war":
         tag = _safe_id(d.get("country", doc.tag).upper(), doc.tag)
         lines.extend([f"{ind}{tag} = {{", f"{ind}\thas_war = yes", f"{ind}}}"])
@@ -1346,6 +1476,9 @@ def _effects_for_target(
     ind = "\t" * depth
     current_scope = (scope_tag or doc.tag).strip().upper()
     if target.kind == "event":
+        event_type = target.data.get("event_type", "country_event")
+        if event_type == "news_event":
+            return [f"{ind}news_event = {{ id = {_event_id(doc, target)} days = 1 }}"]
         receiver = _safe_id(target.data.get("receiver", doc.tag).upper(), doc.tag)
         return _country_effect_lines(
             ind, receiver, current_scope,
@@ -1374,7 +1507,7 @@ def _effects_for_target(
 def build_events_text(doc: ChainDocument) -> str:
     nodes_by_id = {n.uid: n for n in doc.nodes}
     lines = [
-        f"# Generated by StateForge Event / Decision Chain Editor",
+        *_generation_rule_lines(),
         f"# Chain: {doc.name}",
         f"add_namespace = {doc.namespace}",
         "",
@@ -1382,6 +1515,9 @@ def build_events_text(doc: ChainDocument) -> str:
     for node in doc.nodes:
         if node.kind != "event" or node.data.get("external_source"):
             continue
+        event_type = node.data.get("event_type", "country_event")
+        if event_type not in EVENT_TYPES:
+            event_type = "country_event"
         receiver = _safe_id(node.data.get("receiver", doc.tag).upper(), doc.tag)
         title_key = _loc_key(doc, node, "_title")
         desc_key = _loc_key(doc, node, "_desc")
@@ -1393,8 +1529,13 @@ def build_events_text(doc: ChainDocument) -> str:
                 timeout_days = max(0, min(3650, int(timeout_raw)))
             except ValueError:
                 timeout_days = 0
+        trigger_mode = node.data.get("trigger_mode", "manual")
+        trigger_date = str(node.data.get("trigger_date", "")).strip()
+        mean_time_days = _int_text(node.data.get("mean_time_days", "1"), "1", 1, 3650)
+        fire_once = _yes_no(node.data.get("fire_only_once", "yes"), "yes")
+
         lines.extend([
-            "country_event = {",
+            f"{event_type} = {{",
             f"\tid = {_event_id(doc, node)}",
             f"\ttitle = {title_key}",
             f"\tdesc = {desc_key}",
@@ -1402,15 +1543,36 @@ def build_events_text(doc: ChainDocument) -> str:
         ])
         if timeout_days:
             lines.append(f"\ttimeout_days = {timeout_days}")
-        lines.extend([
-            "\tis_triggered_only = yes",
-            "",
-            "\ttrigger = {",
-            f"\t\ttag = {receiver}",
-            "\t}",
-            "",
-        ])
-        opts = [o.strip() for o in node.data.get("options", ["Option A"]) if str(o).strip()][:3]
+        if trigger_mode == "date" and trigger_date:
+            lines.append("\tis_triggered_only = no")
+            if fire_once == "yes":
+                lines.append("\tfire_only_once = yes")
+            lines.extend(["", "\ttrigger = {"])
+            if event_type == "country_event":
+                lines.append(f"\t\ttag = {receiver}")
+            else:
+                lines.append("\t\talways = yes")
+            lines.append(f"\t\tdate > {trigger_date}")
+            lines.extend([
+                "\t}",
+                "",
+                "\tmean_time_to_happen = {",
+                f"\t\tdays = {mean_time_days}",
+                "\t}",
+                "",
+            ])
+        else:
+            lines.extend([
+                "\tis_triggered_only = yes",
+                "",
+                "\ttrigger = {",
+            ])
+            if event_type == "country_event":
+                lines.append(f"\t\ttag = {receiver}")
+            else:
+                lines.append("\t\talways = yes")
+            lines.extend(["\t}", ""])
+        opts = [o.strip() for o in node.data.get("options", ["Option A"]) if str(o).strip()][:MAX_EVENT_OPTIONS]
         if not opts:
             opts = ["Option A"]
         for idx, opt in enumerate(opts, start=1):
@@ -1438,7 +1600,7 @@ def build_localisation_text(doc: ChainDocument) -> str:
         if node.kind == "event" and not node.data.get("external_source"):
             lines.append(f' {_loc_key(doc, node, "_title")}:0 "{_escape_loc(node.data.get("event_title", node.title))}"')
             lines.append(f' {_loc_key(doc, node, "_desc")}:0 "{_escape_loc(node.data.get("event_desc", "Event description."))}"')
-            opts = [o.strip() for o in node.data.get("options", ["Option A"]) if str(o).strip()][:3]
+            opts = [o.strip() for o in node.data.get("options", ["Option A"]) if str(o).strip()][:MAX_EVENT_OPTIONS]
             if not opts:
                 opts = ["Option A"]
             for idx, opt in enumerate(opts, start=1):
@@ -1484,29 +1646,57 @@ def build_decisions_text(doc: ChainDocument) -> str:
     nodes_by_id = {n.uid: n for n in doc.nodes}
     category = f"{doc.tag.lower()}_decisions"
     lines = [
-        f"# Generated by StateForge Event / Decision Chain Editor",
+        *_generation_rule_lines(),
         f"{category} = {{",
         "",
     ]
     for node in decision_nodes:
         did = _safe_id(node.data.get("decision_id", node.uid), node.uid)
+        cost = str(node.data.get("cost", "")).strip()
+        days_remove = str(node.data.get("days_remove", "")).strip()
+        fire_once = _yes_no(node.data.get("fire_only_once", "no"), "no")
+        ai_factor = str(node.data.get("ai_factor", "0")).strip() or "0"
         lines.extend([
             f"\t{did} = {{",
             "\t\ticon = generic_political_discourse",
             "\t\tallowed = {",
             f"\t\t\toriginal_tag = {doc.tag}",
             "\t\t}",
-            "\t\tvisible = { always = yes }",
-            "\t\tavailable = {",
         ])
-        trigger_target = next((l.get("target") for l in node.links if l.get("output") == "available"), "")
-        trig = nodes_by_id.get(trigger_target or "")
-        if trig and trig.kind == "trigger":
-            lines.extend(_build_trigger_limit(doc, trig, depth=3))
+        if cost:
+            lines.append(f"\t\tcost = {_int_text(cost, '0', 0, 999999)}")
+        if days_remove:
+            lines.append(f"\t\tdays_remove = {_int_text(days_remove, '1', 1, 36500)}")
+        if fire_once == "yes":
+            lines.append("\t\tfire_only_once = yes")
+
+        lines.append("\t\tvisible = {")
+        visible_triggers = [
+            nodes_by_id.get(l.get("target", ""))
+            for l in node.links
+            if l.get("output") == "visible"
+        ]
+        visible_triggers = [t for t in visible_triggers if t and t.kind == "trigger"]
+        if visible_triggers:
+            for trig in visible_triggers:
+                lines.extend(_build_trigger_limit(doc, trig, depth=3))
+        else:
+            lines.append("\t\t\talways = yes")
+
+        lines.extend(["\t\t}", "\t\tavailable = {"])
+        available_triggers = [
+            nodes_by_id.get(l.get("target", ""))
+            for l in node.links
+            if l.get("output") == "available"
+        ]
+        available_triggers = [t for t in available_triggers if t and t.kind == "trigger"]
+        if available_triggers:
+            for trig in available_triggers:
+                lines.extend(_build_trigger_limit(doc, trig, depth=3))
         else:
             lines.append("\t\t\talways = yes")
         lines.extend(["\t\t}", "\t\tcomplete_effect = {"])
-        effects = [l.get("target", "") for l in node.links if l.get("output") == "complete"]
+        effects = [l.get("target", "") for l in node.links if l.get("output") in {"complete", "next"}]
         if not effects:
             lines.append("\t\t\t# No connected decision effect yet.")
         for target in effects:
@@ -1517,7 +1707,7 @@ def build_decisions_text(doc: ChainDocument) -> str:
         lines.extend([
             "\t\t}",
             "\t\tai_will_do = {",
-            "\t\t\tfactor = 0",
+            f"\t\t\tfactor = {ai_factor}",
             "\t\t}",
             "\t}",
             "",
@@ -1551,6 +1741,12 @@ def write_chain_files(doc: ChainDocument, mod_root: Path) -> list[Path]:
             f"Generated event file contains unfilled placeholder(s): "
             f"{', '.join(placeholders)}. Fill in real values before saving."
         )
+    event_errors = [i for i in EventValidator(doc.namespace).validate(events_text, str(event_path)) if i.is_error]
+    if event_errors:
+        raise ValueError(
+            "Generated event file failed validation: "
+            + "; ".join(str(i) for i in event_errors[:8])
+        )
 
     _backup_file(event_path, mod_root)
     _backup_file(loc_path, mod_root)
@@ -1563,6 +1759,12 @@ def write_chain_files(doc: ChainDocument, mod_root: Path) -> list[Path]:
             raise ValueError(
                 f"Generated decision file contains unfilled placeholder(s): "
                 f"{', '.join(dec_placeholders)}. Fill in real values before saving."
+            )
+        dec_errors = [i for i in DecisionValidator().validate(decision_text, f"{doc.tag.lower()}_decisions.txt") if i.is_error]
+        if dec_errors:
+            raise ValueError(
+                "Generated decision file failed validation: "
+                + "; ".join(str(i) for i in dec_errors[:8])
             )
         dec_path = mod_root / DECISIONS_REL / f"{doc.tag.lower()}_decisions.txt"
 
@@ -2427,10 +2629,15 @@ class EventDecisionEditor(tk.Toplevel):
         uid = self._new_uid("event")
         idx = len(self.doc.nodes)
         node = ChainNode(uid, "event", "New Event", 220 + idx * 30, 160 + idx * 25, {
+            "event_type": "country_event",
             "receiver": self.doc.tag,
             "event_title": "New Event",
             "event_desc": "Write the event description here.",
             "options": ["Option A"],
+            "trigger_mode": "manual",
+            "trigger_date": "",
+            "mean_time_days": "1",
+            "fire_only_once": "yes",
         })
         self.doc.nodes.append(node)
         self._select(node)
@@ -2509,12 +2716,11 @@ class EventDecisionEditor(tk.Toplevel):
         output = "next"
         if source.kind == "event":
             opts = source.data.get("options", ["Option A"])
-            labels = [f"option_{i+1}" for i, _ in enumerate(opts[:3])]
-            hint = "\n\n".join([
-                f"• option_1 → 'Option A' fires this",
-                f"• option_2 → 'Option B' fires this",
-                f"• option_3 → 'Option C' fires this",
-            ])
+            labels = [f"option_{i+1}" for i in range(MAX_EVENT_OPTIONS)]
+            hint = "\n".join(
+                f"• option_{i+1} → '{(opts[i] if i < len(opts) and opts[i] else f'Option {i+1}')}' fires this"
+                for i in range(MAX_EVENT_OPTIONS)
+            )
             output = simpledialog.askstring(
                 "Which event option fires this?",
                 f"Available outputs: {', '.join(labels)}\n\n{hint}\n\nType one:",
@@ -2707,11 +2913,17 @@ class EventDecisionEditor(tk.Toplevel):
                  font=font(12, "bold")).pack(anchor="w", padx=8, pady=(2, 8))
         self._field("Node title", node.title, lambda v: self._set_node_attr(node, "title", v))
         if node.kind == "event":
+            self._combo("Event popup type", node.data.get("event_type", "country_event"), EVENT_TYPES, lambda v: self._set_node_attr(node, "event_type", v if v in EVENT_TYPES else "country_event"))
             self._combo("Receiver country", node.data.get("receiver", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "receiver", v.upper()))
             self._field("Event name", node.data.get("event_title", node.title), lambda v: self._set_node_attr(node, "event_title", v))
             self._field("Event description", node.data.get("event_desc", ""), lambda v: self._set_node_attr(node, "event_desc", v), multiline=True)
             self._field("Picture GFX (event sprites only)", node.data.get("event_picture", SAFE_EVENT_PICTURE), lambda v: self._set_node_attr(node, "event_picture", normalise_gfx_name(v, SAFE_EVENT_PICTURE)))
             self._field("Timeout days (optional)", node.data.get("event_timeout_days", ""), lambda v: self._set_node_attr(node, "event_timeout_days", v))
+            self._combo("Trigger mode", node.data.get("trigger_mode", "manual"), EVENT_TRIGGER_MODES, lambda v: self._set_node_attr(node, "trigger_mode", v if v in EVENT_TRIGGER_MODES else "manual"))
+            if node.data.get("trigger_mode", "manual") == "date":
+                self._field("Trigger after date (YYYY.M.D)", node.data.get("trigger_date", "1939.1.1"), lambda v: self._set_node_attr(node, "trigger_date", v))
+                self._field("Mean time to happen days", node.data.get("mean_time_days", "1"), lambda v: self._set_node_attr(node, "mean_time_days", v))
+                self._combo("Fire only once", _yes_no(node.data.get("fire_only_once", "yes"), "yes"), YES_NO, lambda v: self._set_node_attr(node, "fire_only_once", _yes_no(v, "yes")))
             pic_row = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
             pic_row.pack(fill="x", padx=8, pady=(0, 8))
             FancyButton(pic_row, text="CHOOSE EXISTING EVENT GFX", command=lambda n=node: self._choose_existing_event_picture(n),
@@ -2727,9 +2939,9 @@ class EventDecisionEditor(tk.Toplevel):
                         border_color=PALETTE.accent_good, height_px=30, font_size=8,
                         min_width_px=140).pack(fill="x")
             opts = node.data.get("options", ["Option A"])
-            while len(opts) < 3:
+            while len(opts) < MAX_EVENT_OPTIONS:
                 opts.append("")
-            for i in range(3):
+            for i in range(MAX_EVENT_OPTIONS):
                 self._field(f"Option {i+1}", opts[i], lambda v, idx=i: self._set_option(node, idx, v))
             tk.Label(self.inspect_body, text=f"Generated ID: {_event_id(self.doc, node)}", bg=PALETTE.bg_panel,
                      fg=PALETTE.text_dim, font=font(8)).pack(anchor="w", padx=8, pady=4)
@@ -2743,7 +2955,11 @@ class EventDecisionEditor(tk.Toplevel):
             self._field("Decision ID", node.data.get("decision_id", node.uid), lambda v: self._set_node_attr(node, "decision_id", _safe_id(v, node.uid)))
             self._field("Decision name", node.data.get("title", node.title), lambda v: self._set_node_attr(node, "title", v))
             self._field("Decision description", node.data.get("desc", ""), lambda v: self._set_node_attr(node, "desc", v), multiline=True)
-            tk.Label(self.inspect_body, text="Connect output 'available' to a Trigger node and 'complete' to an Action/Event/Trigger node.",
+            self._field("Political power cost (optional)", node.data.get("cost", ""), lambda v: self._set_node_attr(node, "cost", v))
+            self._field("Remove after days (optional)", node.data.get("days_remove", ""), lambda v: self._set_node_attr(node, "days_remove", v))
+            self._combo("Fire only once", _yes_no(node.data.get("fire_only_once", "no"), "no"), YES_NO, lambda v: self._set_node_attr(node, "fire_only_once", _yes_no(v, "no")))
+            self._field("AI will do factor", node.data.get("ai_factor", "0"), lambda v: self._set_node_attr(node, "ai_factor", v))
+            tk.Label(self.inspect_body, text="Connect 'visible' and 'available' to Trigger nodes. Connect 'complete' to stacked Actions, Events, or Trigger chains.",
                      bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8), wraplength=390, justify="left").pack(anchor="w", padx=8, pady=6)
         elif node.kind == "focus_hook":
             self._focus_picker(node)
@@ -2759,7 +2975,7 @@ class EventDecisionEditor(tk.Toplevel):
         while len(opts) <= idx:
             opts.append("")
         opts[idx] = value
-        node.data["options"] = opts[:3]
+        node.data["options"] = opts[:MAX_EVENT_OPTIONS]
         self.dirty = True
 
     def _known_tags(self) -> list[str]:
@@ -2797,6 +3013,35 @@ class EventDecisionEditor(tk.Toplevel):
                         border_color=PALETTE.accent_good, height_px=32, font_size=9, min_width_px=160
                         ).pack(fill="x", pady=(5, 0))
             self._combo("Transfer to (owner/controller)", node.data.get("to_tag", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "to_tag", v.upper()))
+        elif t == "peace_and_transfer_states":
+            self._combo("White peace country A", node.data.get("country_a", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country_a", v.upper()))
+            self._combo("White peace country B", node.data.get("country_b", "POL"), self._known_tags(), lambda v: self._set_node_attr(node, "country_b", v.upper()))
+            state_ids = node.data.get("states", [])
+            single = node.data.get("state", "")
+            if state_ids:
+                label_text = ", ".join(str(s) for s in state_ids[:6])
+                if len(state_ids) > 6:
+                    label_text += f" (+{len(state_ids)-6} more)"
+            elif single:
+                label_text = str(single)
+            else:
+                label_text = "None selected — click Pick States"
+            sr = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
+            sr.pack(fill="x", padx=8, pady=5)
+            tk.Label(sr, text="STATES TO TRANSFER AFTER PEACE", bg=PALETTE.bg_panel, fg=PALETTE.text_secondary,
+                     font=font(8, "bold"), anchor="w").pack(fill="x", pady=(0, 3))
+            tk.Label(sr, text=label_text, bg=PALETTE.bg_field, fg=PALETTE.accent_good_bright,
+                     font=font(9, mono=True), anchor="w", padx=6, pady=4).pack(fill="x")
+            FancyButton(sr, text="PICK STATES...", command=lambda: self._open_state_picker(node),
+                        bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
+                        border_color=PALETTE.accent_good, height_px=32, font_size=9, min_width_px=160
+                        ).pack(fill="x", pady=(5, 0))
+            self._combo("Transfer to (owner/controller)", node.data.get("to_tag", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "to_tag", v.upper()))
+        elif t == "conditional_white_peace":
+            self._combo("Country that must control province", node.data.get("controller", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "controller", v.upper()))
+            self._field("Province ID", node.data.get("province", "0"), lambda v: self._set_node_attr(node, "province", v))
+            self._combo("White peace country A", node.data.get("country_a", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country_a", v.upper()))
+            self._combo("White peace country B", node.data.get("country_b", "POL"), self._known_tags(), lambda v: self._set_node_attr(node, "country_b", v.upper()))
         elif t == "declare_war":
             self._combo("Attacker", node.data.get("attacker", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "attacker", v.upper()))
             self._combo("Defender", node.data.get("defender", "POL"), self._known_tags(), lambda v: self._set_node_attr(node, "defender", v.upper()))
@@ -2816,6 +3061,8 @@ class EventDecisionEditor(tk.Toplevel):
         elif t in {"set_country_flag", "clear_country_flag"}:
             self._combo("Target country", node.data.get("target", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "target", v.upper()))
             self._field("Flag name (scripted ID)", node.data.get("flag", f"{self.doc.tag}_chain_flag"), lambda v: self._set_node_attr(node, "flag", v))
+        elif t in {"set_global_flag", "clear_global_flag"}:
+            self._field("Global flag name", node.data.get("flag", f"{self.doc.tag}_global_chain_flag"), lambda v: self._set_node_attr(node, "flag", v))
         elif t == "country_event":
             self._combo("Target country", node.data.get("target", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "target", v.upper()))
             self._field("Event ID (e.g. namespace.1)", node.data.get("event_id", f"{self.doc.namespace}.1"), lambda v: self._set_node_attr(node, "event_id", v))
@@ -2823,6 +3070,10 @@ class EventDecisionEditor(tk.Toplevel):
         elif t == "news_event":
             self._field("News event ID", node.data.get("event_id", "news.1"), lambda v: self._set_node_attr(node, "event_id", v))
             self._field("Days delay", node.data.get("days", "1"), lambda v: self._set_node_attr(node, "days", v))
+        elif t == "every_country_event":
+            self._field("Country event ID", node.data.get("event_id", f"{self.doc.namespace}.1"), lambda v: self._set_node_attr(node, "event_id", v))
+            self._field("Days delay", node.data.get("days", "1"), lambda v: self._set_node_attr(node, "days", v))
+            self._field("Every-country limit trigger", node.data.get("limit", "always = yes"), lambda v: self._set_node_attr(node, "limit", v), multiline=True)
         elif t == "add_stability":
             self._combo("Target", node.data.get("target", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "target", v.upper()))
             self._field("Amount (0.05 = +5%, negative to remove)", node.data.get("amount", "0.05"), lambda v: self._set_node_attr(node, "amount", v))
@@ -2872,16 +3123,16 @@ class EventDecisionEditor(tk.Toplevel):
         if help_text:
             tk.Label(self.inspect_body, text=f"ℹ {help_text}", bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
                      font=font(8), wraplength=390, justify="left").pack(fill="x", padx=8, pady=(4, 0))
-        # Additional effects (up to 3 raw HOI4 effect slots)
+        # Additional effects (raw HOI4 effect slots)
         if t != "custom_effect_text":
             tk.Frame(self.inspect_body, bg=PALETTE.border, height=1).pack(fill="x", padx=8, pady=(10, 4))
-            tk.Label(self.inspect_body, text="ADDITIONAL EFFECTS (optional, raw HOI4 — up to 3)",
+            tk.Label(self.inspect_body, text=f"ADDITIONAL EFFECTS (optional, raw HOI4 — up to {MAX_ACTION_EXTRA_EFFECTS})",
                      bg=PALETTE.bg_panel, fg=PALETTE.text_secondary, font=font(8, "bold"), anchor="w"
                      ).pack(fill="x", padx=8, pady=(0, 2))
             tk.Label(self.inspect_body, text="Stack extra effects on this action — e.g. add_political_power = 50",
                      bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8), anchor="w", wraplength=390
                      ).pack(fill="x", padx=8, pady=(0, 4))
-            for i in range(1, 4):
+            for i in range(1, MAX_ACTION_EXTRA_EFFECTS + 1):
                 ek = f"extra_effect_{i}"
                 self._field(f"Extra effect {i}", node.data.get(ek, ""),
                             lambda v, k=ek: self._set_node_attr(node, k, v), multiline=True)
@@ -2998,12 +3249,24 @@ class EventDecisionEditor(tk.Toplevel):
         if t in {"controls_state", "owns_state"}:
             self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
             self._combo("State", node.data.get("state", "10"), self._state_values(), lambda v: self._set_node_attr(node, "state", v))
+        elif t == "has_full_control_of_state":
+            self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
+            self._combo("State", node.data.get("state", "10"), self._state_values(), lambda v: self._set_node_attr(node, "state", v))
+        elif t == "controls_province":
+            self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
+            self._field("Province ID", node.data.get("province", "0"), lambda v: self._set_node_attr(node, "province", v))
         elif t == "at_war":
             self._combo("Country A", node.data.get("country_a", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country_a", v.upper()))
             self._combo("Country B", node.data.get("country_b", "POL"), self._known_tags(), lambda v: self._set_node_attr(node, "country_b", v.upper()))
+        elif t == "not_at_war":
+            self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
         elif t == "has_country_flag":
             self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
             self._field("Flag", node.data.get("flag", f"{self.doc.tag}_chain_flag"), lambda v: self._set_node_attr(node, "flag", v))
+        elif t == "has_global_flag":
+            self._field("Global flag", node.data.get("flag", f"{self.doc.tag}_global_chain_flag"), lambda v: self._set_node_attr(node, "flag", v))
+        elif t == "date_after":
+            self._field("Date (YYYY.M.D)", node.data.get("date", "1939.1.1"), lambda v: self._set_node_attr(node, "date", v))
         elif t == "has_war":
             self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
         elif t == "has_government":
@@ -3049,7 +3312,7 @@ class EventDecisionEditor(tk.Toplevel):
             "event":      "Each option connects to an Action, Trigger, or Event node.",
             "action":     "Actions are fire-and-forget — connect to chain more actions.",
             "trigger":    "Connect to Action/Event nodes to fire when the condition passes.",
-            "decision":   "'available' → Trigger (show condition), 'complete' → Action/Event (on take).",
+            "decision":   "'visible'/'available' → Trigger, 'complete' → stacked Actions/Events/Triggers.",
             "focus_hook": "Connect to an Event node — fires when the hooked focus completes.",
         }
         guide = guides.get(node.kind, "")
@@ -3131,6 +3394,9 @@ class EventDecisionEditor(tk.Toplevel):
                 elif fid in HOI4_PLACEHOLDER_VALUES or fid.lower().endswith("_here"):
                     issues.append(f"Focus hook has a placeholder focus ID '{fid}' — select a real focus ID.")
             if node.kind == "event":
+                event_type = node.data.get("event_type", "country_event")
+                if event_type not in EVENT_TYPES:
+                    issues.append(f"Event node '{node.title}' has unknown event type '{event_type}'.")
                 if not node.data.get("event_title", "").strip():
                     issues.append("An event has no title.")
                 for ph in detect_placeholder_values(node.data.get("event_title", "") + " " + node.data.get("event_desc", "")):
@@ -3149,6 +3415,22 @@ class EventDecisionEditor(tk.Toplevel):
                     else:
                         if timeout_value < 1 or timeout_value > 3650:
                             issues.append(f"Event node '{node.title}' timeout must be between 1 and 3650 days.")
+                trigger_mode = node.data.get("trigger_mode", "manual")
+                if trigger_mode not in EVENT_TRIGGER_MODES:
+                    issues.append(f"Event node '{node.title}' has unknown trigger mode '{trigger_mode}'.")
+                if trigger_mode == "date":
+                    trigger_date = str(node.data.get("trigger_date", "")).strip()
+                    if not trigger_date or not validate_date(trigger_date):
+                        issues.append(f"Event node '{node.title}' needs a valid trigger date like 1939.1.1.")
+                    for key, label in [("mean_time_days", "mean time to happen days")]:
+                        raw = str(node.data.get(key, "1")).strip()
+                        try:
+                            value = int(raw)
+                        except ValueError:
+                            issues.append(f"Event node '{node.title}' has invalid {label} '{raw}'. Use a whole number.")
+                        else:
+                            if value < 1 or value > 3650:
+                                issues.append(f"Event node '{node.title}' {label} must be between 1 and 3650.")
             if node.kind == "action":
                 idea = node.data.get("idea", "")
                 if idea and idea in HOI4_PLACEHOLDER_VALUES:
@@ -3156,6 +3438,32 @@ class EventDecisionEditor(tk.Toplevel):
                 action_type = node.data.get("action_type", "")
                 if action_type not in ACTION_TYPES:
                     issues.append(f"Action node '{node.title}' has unknown action type '{action_type}'.")
+                if action_type in {"conditional_white_peace", "every_country_event"}:
+                    for ph in detect_placeholder_values(" ".join(str(v) for v in node.data.values())):
+                        issues.append(f"Action node '{node.title}' contains unfilled placeholder '{ph}'.")
+            if node.kind == "trigger":
+                trigger_type = node.data.get("trigger_type", "")
+                if trigger_type not in TRIGGER_TYPES:
+                    issues.append(f"Trigger node '{node.title}' has unknown trigger type '{trigger_type}'.")
+                if trigger_type == "date_after":
+                    raw = str(node.data.get("date", "")).strip()
+                    if not raw or not validate_date(raw):
+                        issues.append(f"Trigger node '{node.title}' needs a valid date like 1939.1.1.")
+                if trigger_type == "controls_province":
+                    raw = str(node.data.get("province", "")).strip()
+                    if not raw.isdigit():
+                        issues.append(f"Trigger node '{node.title}' province ID must be a whole number.")
+            if node.kind == "decision":
+                lookup = {n.uid: n for n in self.doc.nodes}
+                for output in ("visible", "available"):
+                    for link in [l for l in node.links if l.get("output") == output]:
+                        target = lookup.get(link.get("target", ""))
+                        if target and target.kind != "trigger":
+                            issues.append(f"Decision node '{node.title}' output '{output}' must connect to a Trigger node.")
+                for key, label in [("cost", "cost"), ("days_remove", "remove-after days")]:
+                    raw = str(node.data.get(key, "")).strip()
+                    if raw and not raw.isdigit():
+                        issues.append(f"Decision node '{node.title}' has invalid {label} '{raw}'. Use a whole number.")
         return issues
 
     def _save(self):
@@ -3335,22 +3643,24 @@ class EventDecisionEditor(tk.Toplevel):
             if tab == "events":
                 new_nodes = []
                 x_base = 320 + len(self.doc.nodes) * 40
-                for block in _extract_blocks(code, "country_event"):
-                    eid = _first(r"\bid\s*=\s*(\S+)", block, "")
-                    title_key = _first(r"\btitle\s*=\s*(\S+)", block, "")
-                    receiver = _first(r"\btag\s*=\s*(\S+)", block, self.doc.tag)
-                    uid = self._new_uid("event")
-                    n = ChainNode(uid, "event", title_key or eid or "Imported Event",
-                                  x_base, 200 + len(new_nodes) * 140, {
-                                      "receiver": receiver.upper(),
-                                      "event_title": title_key or eid,
-                                      "event_desc": "",
-                                      "options": [],
-                                  })
-                    new_nodes.append(n)
+                for event_type in EVENT_TYPES:
+                    for block in _extract_blocks(code, event_type):
+                        eid = _first(r"\bid\s*=\s*(\S+)", block, "")
+                        title_key = _first(r"\btitle\s*=\s*(\S+)", block, "")
+                        receiver = _first(r"\btag\s*=\s*(\S+)", block, self.doc.tag)
+                        uid = self._new_uid("event")
+                        n = ChainNode(uid, "event", title_key or eid or "Imported Event",
+                                      x_base, 200 + len(new_nodes) * 140, {
+                                          "event_type": event_type,
+                                          "receiver": receiver.upper(),
+                                          "event_title": title_key or eid,
+                                          "event_desc": "",
+                                          "options": [],
+                                      })
+                        new_nodes.append(n)
                 if not new_nodes:
                     messagebox.showinfo("No Events Found",
-                                        "No country_event blocks were found in the code.", parent=win)
+                                        "No country_event or news_event blocks were found in the code.", parent=win)
                     return
                 self.doc.nodes.extend(new_nodes)
                 self.dirty = True
@@ -3408,7 +3718,7 @@ class EventDecisionEditor(tk.Toplevel):
                 return
             warn = (
                 "WRITE / SAVE FILE writes the current editor text DIRECTLY to the mod folder,\n"
-                "bypassing node validation.\n\n"
+                "after running brace/placeholder/known-command validation.\n\n"
                 "A timestamped backup of any existing file is created first.\n\n"
                 "⚠  If you later click WRITE/SAVE on the main editor, the auto-generated\n"
                 "code will OVERWRITE this manual save!\n\n"
@@ -3419,10 +3729,16 @@ class EventDecisionEditor(tk.Toplevel):
             try:
                 if tab == "events":
                     path = self.mod_root / EVENTS_REL / f"{self.doc.tag.lower()}_events.txt"
+                    issues = [i for i in EventValidator(self.doc.namespace).validate(code, str(path)) if i.is_error]
                 elif tab == "decisions":
                     path = self.mod_root / DECISIONS_REL / f"{self.doc.tag.lower()}_decisions.txt"
+                    issues = [i for i in DecisionValidator().validate(code, str(path)) if i.is_error]
                 else:
                     path = self.mod_root / DECISION_CATEGORIES_REL / f"{self.doc.tag.lower()}_decisions.txt"
+                    issues = [] if ensure_balanced(code) and not detect_placeholder_values(code) else [ValueError("Category code has mismatched braces or placeholders.")]
+                if issues:
+                    messagebox.showerror("Validation Failed", "\n".join(str(i) for i in issues[:8]), parent=win)
+                    return
                 _backup_file(path, self.mod_root)
                 _write_text(path, code)
                 manual_edited[0] = False
