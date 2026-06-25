@@ -43,7 +43,7 @@ from clausewitz_text import (
 from mod_guard import guard_path
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
-    style_stateforge_ttk, dark_entry, dark_listbox, log_exception,
+    style_stateforge_ttk, dark_entry, dark_listbox, log_exception, asset_path,
 )
 
 
@@ -51,15 +51,30 @@ NATIONAL_FOCUS_REL = "common/national_focus"
 LOCALISATION_REL = "localisation/english/stateforge_focus_trees_l_english.yml"
 SAFE_FOCUS_ICON = "GFX_goal_generic_construct_civilian"
 SAFE_IDEA_ICON = "GFX_idea_generic_political_advisor_europe_1"
-FOCUS_W = 138
-FOCUS_H = 122
-GRID_X = 180
-GRID_Y = 145
-CANVAS_PAD = 800
-TREE_ORIGIN_X = 260
-TREE_ORIGIN_Y = 180
-TREE_PANEL_PAD_X = 380
-TREE_PANEL_PAD_Y = 300
+FOCUS_W = 136
+FOCUS_H = 116
+FOCUS_ICON_W = 96
+FOCUS_ICON_H = 74
+GRID_X = 170
+GRID_Y = 132
+CANVAS_PAD = 900
+TREE_ORIGIN_X = 360
+TREE_ORIGIN_Y = 260
+TREE_PANEL_PAD_X = 420
+TREE_PANEL_PAD_Y = 330
+HOI4_TREE_BG = "#12130d"
+HOI4_TREE_PANEL = "#1a1a12"
+HOI4_TREE_PANEL_ALT = "#222116"
+HOI4_SLOT_FILL = "#18180f"
+HOI4_SLOT_OUTLINE = "#373421"
+HOI4_SLOT_MAJOR = "#5d5132"
+HOI4_NODE_SHADOW = "#080807"
+HOI4_NODE_FRAME = "#7d7049"
+HOI4_NODE_FRAME_DARK = "#2f2b1c"
+HOI4_NODE_LOCKED = "#242317"
+HOI4_NODE_READY = "#343a25"
+HOI4_NODE_SELECTED = "#6e5a2d"
+HOI4_NODE_BAD = "#813c2f"
 
 
 @dataclass
@@ -1966,7 +1981,9 @@ class FocusTreeEditor(tk.Toplevel):
         self.focus_item_to_node: dict[int, FocusNode] = {}
         self.drag_node: FocusNode | None = None
         self.drag_start = (0, 0)
+        self.drag_offset = (0.0, 0.0)
         self.dirty = False
+        self.canvas_bg_photo = None
         apply_window_chrome(self, f"STATEFORGE FOCUS TREE // {choice.tag}")
         style_stateforge_ttk(self)
         self.geometry("1480x900")
@@ -1977,6 +1994,7 @@ class FocusTreeEditor(tk.Toplevel):
             self._select_node(self.doc.nodes[0])
         else:
             self._show_empty_inspector()
+        self.after_idle(self._center_tree_view)
         bring_to_front(self)
 
     def _build_ui(self):
@@ -2019,15 +2037,15 @@ class FocusTreeEditor(tk.Toplevel):
 
         header = tk.Frame(map_panel, bg=PALETTE.bg_void)
         header.pack(fill="x", padx=10, pady=(10, 5))
-        SectionHeader(header, "Visual focus tree canvas", bg=PALETTE.bg_void).pack(side="left")
-        tk.Label(header, text="drag focuses · click to edit · grey preview layout", bg=PALETTE.bg_void,
+        SectionHeader(header, "HOI4 national focus window", bg=PALETTE.bg_void).pack(side="left")
+        tk.Label(header, text="drag focuses into the exact in-game slots · occupied slots cannot overlap", bg=PALETTE.bg_void,
                  fg=PALETTE.text_dim, font=font(8)).pack(side="left", padx=10)
 
         canvas_wrap = tk.Frame(map_panel, bg=PALETTE.border)
         canvas_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 8))
         canvas_wrap.grid_rowconfigure(0, weight=1)
         canvas_wrap.grid_columnconfigure(0, weight=1)
-        self.canvas = tk.Canvas(canvas_wrap, bg="#19180f", highlightthickness=0, cursor="fleur")
+        self.canvas = tk.Canvas(canvas_wrap, bg=HOI4_TREE_BG, highlightthickness=0, cursor="fleur")
         v = ttk.Scrollbar(canvas_wrap, orient="vertical", command=self.canvas.yview, style="StateForge.Vertical.TScrollbar")
         h = ttk.Scrollbar(canvas_wrap, orient="horizontal", command=self.canvas.xview, style="StateForge.Horizontal.TScrollbar")
         self.canvas.configure(yscrollcommand=v.set, xscrollcommand=h.set)
@@ -2066,7 +2084,7 @@ class FocusTreeEditor(tk.Toplevel):
         self.inspect_id = self.inspect_canvas.create_window((0, 0), window=self.inspect_body, anchor="nw")
         self.inspect_body.bind("<Configure>", lambda _e: self.inspect_canvas.configure(scrollregion=self.inspect_canvas.bbox("all")))
         self.inspect_canvas.bind("<Configure>", lambda e: self.inspect_canvas.itemconfigure(self.inspect_id, width=e.width))
-        self._status("Ready. Use NEW FOCUS to start building the tree. Dragging snaps to HOI4 x/y grid positions.")
+        self._status("Ready. The canvas mirrors HOI4 focus placement: one focus per slot, snapped to x/y coordinates.")
 
     def _status(self, text: str, error: bool = False):
         self.status_box.configure(state="normal")
@@ -2089,10 +2107,12 @@ class FocusTreeEditor(tk.Toplevel):
         return self._scale(x), self._scale(y)
 
     def _update_scrollregion(self):
-        pad = CANVAS_PAD
-        max_coord = TREE_ORIGIN_X + self.max_grid * GRID_X + CANVAS_PAD
-        min_coord = TREE_ORIGIN_X + self.min_grid * GRID_X - CANVAS_PAD
-        self.canvas.configure(scrollregion=(self._scale(min_coord), self._scale(min_coord), self._scale(max_coord), self._scale(max_coord)))
+        gx0, gx1, gy0, gy1 = self._tree_grid_bounds(extra=12)
+        min_x = TREE_ORIGIN_X + gx0 * GRID_X - TREE_PANEL_PAD_X
+        max_x = TREE_ORIGIN_X + gx1 * GRID_X + GRID_X + TREE_PANEL_PAD_X
+        min_y = TREE_ORIGIN_Y + gy0 * GRID_Y - TREE_PANEL_PAD_Y
+        max_y = TREE_ORIGIN_Y + gy1 * GRID_Y + GRID_Y + TREE_PANEL_PAD_Y
+        self.canvas.configure(scrollregion=tuple(map(self._scale, (min_x, min_y, max_x, max_y))))
 
     def _set_zoom(self, zoom: float):
         self.canvas_zoom = max(0.22, min(2.4, float(zoom)))
@@ -2100,62 +2120,182 @@ class FocusTreeEditor(tk.Toplevel):
         self._draw_tree()
         self._status(f"Canvas zoom set to {int(self.canvas_zoom * 100)}%. Workspace supports x/y {self.min_grid} to {self.max_grid}.")
 
+    def _center_tree_view(self, node: FocusNode | None = None):
+        node = node or self.selected or (self.doc.nodes[0] if self.doc.nodes else None)
+        target_gx = node.x if node else 0
+        target_gy = node.y if node else 0
+        self.update_idletasks()
+        region = self.canvas.cget("scrollregion")
+        try:
+            sx0, sy0, sx1, sy1 = [float(part) for part in str(region).split()]
+        except ValueError:
+            return
+        view_w = max(1, self.canvas.winfo_width())
+        view_h = max(1, self.canvas.winfo_height())
+        target_x = self._scale(TREE_ORIGIN_X + target_gx * GRID_X) - view_w * 0.35
+        target_y = self._scale(TREE_ORIGIN_Y + target_gy * GRID_Y) - view_h * 0.75
+        total_x = max(1, sx1 - sx0)
+        total_y = max(1, sy1 - sy0)
+        self.canvas.xview_moveto(max(0.0, min(1.0, (target_x - sx0) / total_x)))
+        self.canvas.yview_moveto(max(0.0, min(1.0, (target_y - sy0) / total_y)))
+
     def _on_zoom_wheel(self, event):
         if getattr(event, "delta", 0) > 0:
             self._set_zoom(self.canvas_zoom * 1.12)
         else:
             self._set_zoom(self.canvas_zoom * 0.88)
 
-    def _draw_grid(self):
-        min_x = TREE_ORIGIN_X + self.min_grid * GRID_X - TREE_PANEL_PAD_X
-        max_x = TREE_ORIGIN_X + self.max_grid * GRID_X + FOCUS_W + TREE_PANEL_PAD_X
-        min_y = TREE_ORIGIN_Y + self.min_grid * GRID_Y - TREE_PANEL_PAD_Y
-        max_y = TREE_ORIGIN_Y + self.max_grid * GRID_Y + FOCUS_H + TREE_PANEL_PAD_Y
+    def _tree_grid_bounds(self, extra: int = 6) -> tuple[int, int, int, int]:
+        xs = [0] + [n.x for n in self.doc.nodes]
+        ys = [0] + [n.y for n in self.doc.nodes]
+        min_x = max(self.min_grid, min(xs) - extra)
+        max_x = min(self.max_grid, max(xs) + extra)
+        min_y = max(self.min_grid, min(ys) - max(2, extra // 2))
+        max_y = min(self.max_grid, max(ys) + extra + 5)
+        return min_x, max_x, min_y, max_y
+
+    def _slot_rect_base(self, gx: int, gy: int) -> tuple[float, float, float, float]:
+        node_x = TREE_ORIGIN_X + gx * GRID_X
+        node_y = TREE_ORIGIN_Y + gy * GRID_Y
+        gap_x = (GRID_X - FOCUS_W) / 2
+        gap_y = (GRID_Y - FOCUS_H) / 2
+        return node_x - gap_x, node_y - gap_y, node_x + FOCUS_W + gap_x, node_y + FOCUS_H + gap_y
+
+    def _occupied_positions(self, except_node: FocusNode | None = None) -> set[tuple[int, int]]:
+        return {(n.x, n.y) for n in self.doc.nodes if n is not except_node}
+
+    def _duplicate_positions(self) -> set[tuple[int, int]]:
+        seen: set[tuple[int, int]] = set()
+        dupes: set[tuple[int, int]] = set()
+        for node in self.doc.nodes:
+            pos = (node.x, node.y)
+            if pos in seen:
+                dupes.add(pos)
+            seen.add(pos)
+        return dupes
+
+    def _can_move_node_to(self, node: FocusNode, gx: int, gy: int) -> bool:
+        return (gx, gy) not in self._occupied_positions(except_node=node)
+
+    def _draw_background_texture(self, sx0: float, sy0: float, sx1: float, sy1: float):
+        self.canvas.create_rectangle(sx0, sy0, sx1, sy1, fill=HOI4_TREE_PANEL, outline="", tags="grid")
+        if Image is not None and ImageTk is not None:
+            try:
+                path = asset_path("menu_bg.png")
+                if path.exists():
+                    width = max(420, min(1800, int(abs(sx1 - sx0))))
+                    height = max(260, min(980, int(abs(sy1 - sy0))))
+                    im = Image.open(path).convert("RGBA")
+                    im.thumbnail((width, height), Image.LANCZOS)
+                    alpha = im.getchannel("A").point(lambda p: int(p * 0.14))
+                    im.putalpha(alpha)
+                    self.canvas_bg_photo = ImageTk.PhotoImage(im, master=self.canvas)
+                    self.canvas.create_image(
+                        (sx0 + sx1) / 2,
+                        (sy0 + sy1) / 2,
+                        image=self.canvas_bg_photo,
+                        anchor="center",
+                        tags="grid",
+                    )
+            except Exception:
+                self.canvas_bg_photo = None
+
+        width = max(1, sx1 - sx0)
+        height = max(1, sy1 - sy0)
+        for i in range(70):
+            x = sx0 + ((i * 191) % int(width))
+            y = sy0 + ((i * 113) % int(height))
+            length = 80 + (i % 7) * 31
+            color = "#222116" if i % 3 else "#2b2919"
+            self.canvas.create_line(x, y, min(sx1, x + length), y + self._scale(6 + i % 11),
+                                    fill=color, width=1, tags="grid")
+
+    def _draw_focus_window_frame(self, gx0: int, gx1: int, gy0: int, gy1: int):
+        min_x = TREE_ORIGIN_X + gx0 * GRID_X - TREE_PANEL_PAD_X
+        max_x = TREE_ORIGIN_X + gx1 * GRID_X + GRID_X + TREE_PANEL_PAD_X
+        min_y = TREE_ORIGIN_Y + gy0 * GRID_Y - TREE_PANEL_PAD_Y
+        max_y = TREE_ORIGIN_Y + gy1 * GRID_Y + GRID_Y + TREE_PANEL_PAD_Y
         sx0, sy0, sx1, sy1 = map(self._scale, (min_x, min_y, max_x, max_y))
 
-        self.canvas.create_rectangle(sx0, sy0, sx1, sy1, fill="#252318", outline="#5c4e31",
-                                     width=max(2, int(3 * self.canvas_zoom)), tags="grid")
-        header_y0 = self._scale(TREE_ORIGIN_Y - 98)
-        header_y1 = self._scale(TREE_ORIGIN_Y - 54)
-        self.canvas.create_rectangle(sx0, header_y0, sx1, header_y1, fill="#221c14",
-                                     outline="#6d5a38", width=max(1, int(2 * self.canvas_zoom)), tags="grid")
-        self.canvas.create_text(self._scale(TREE_ORIGIN_X), (header_y0 + header_y1) / 2,
-                                text=f"{self.choice.tag} NATIONAL FOCUS", anchor="w",
-                                fill="#d8c7a7", font=font(max(8, int(12 * self.canvas_zoom)), "bold"),
-                                tags="grid")
-        for gx in range(self.min_grid, self.max_grid + 1):
-            x = self._scale(TREE_ORIGIN_X + gx * GRID_X)
-            major = gx == 0 or gx % 5 == 0
-            fill = "#5c4e31" if major else "#2a2720"
-            width = max(1, int((2 if major else 1) * self.canvas_zoom))
-            self.canvas.create_line(x, sy0, x, sy1, fill=fill, width=width, tags="grid")
-            if major:
-                self.canvas.create_text(x + self._scale(5), header_y1 + self._scale(8),
-                                        text=f"x {gx}", anchor="nw", fill="#8b7b58",
-                                        font=font(max(5, int(7 * self.canvas_zoom)), mono=True), tags="grid")
-        for gy in range(self.min_grid, self.max_grid + 1):
-            y = self._scale(TREE_ORIGIN_Y + gy * GRID_Y)
-            major = gy == 0 or gy % 5 == 0
-            fill = "#5c4e31" if major else "#2a2720"
-            width = max(1, int((2 if major else 1) * self.canvas_zoom))
-            self.canvas.create_line(sx0, y, sx1, y, fill=fill, width=width, tags="grid")
-            if major:
-                self.canvas.create_text(sx0 + self._scale(10), y + self._scale(5),
-                                        text=f"y {gy}", anchor="nw", fill="#8b7b58",
-                                        font=font(max(5, int(7 * self.canvas_zoom)), mono=True), tags="grid")
+        shadow = self._scale(12)
+        self.canvas.create_rectangle(sx0 + shadow, sy0 + shadow, sx1 + shadow, sy1 + shadow,
+                                     fill="#070706", outline="", tags="grid")
+        self._draw_background_texture(sx0, sy0, sx1, sy1)
+        border_w = max(2, int(4 * self.canvas_zoom))
+        self.canvas.create_rectangle(sx0, sy0, sx1, sy1, fill="", outline="#050504",
+                                     width=border_w + 2, tags="grid")
+        self.canvas.create_rectangle(sx0 + self._scale(5), sy0 + self._scale(5),
+                                     sx1 - self._scale(5), sy1 - self._scale(5),
+                                     fill="", outline=HOI4_SLOT_MAJOR, width=border_w, tags="grid")
 
-        ox = self._scale(TREE_ORIGIN_X)
-        oy = self._scale(TREE_ORIGIN_Y)
-        self.canvas.create_rectangle(
-            ox - self._scale((GRID_X - FOCUS_W) / 2),
-            oy - self._scale((GRID_Y - FOCUS_H) / 2),
-            ox + self._scale(FOCUS_W + (GRID_X - FOCUS_W) / 2),
-            oy + self._scale(FOCUS_H + (GRID_Y - FOCUS_H) / 2),
-            outline="#8e794c", dash=(4, 4), width=max(1, int(2 * self.canvas_zoom)), tags="grid"
-        )
-        self.canvas.create_text(ox + self._scale(FOCUS_W + 18), oy + self._scale(FOCUS_H / 2),
-                                text="origin slot 0,0", anchor="w", fill="#b99045",
-                                font=font(max(6, int(8 * self.canvas_zoom)), "bold"), tags="grid")
+        header_y0 = self._scale(TREE_ORIGIN_Y + gy0 * GRID_Y - 118)
+        header_y1 = header_y0 + self._scale(56)
+        self.canvas.create_rectangle(sx0 + self._scale(12), header_y0, sx1 - self._scale(12), header_y1,
+                                     fill="#1b1910", outline="#5d5132",
+                                     width=max(1, int(2 * self.canvas_zoom)), tags="grid")
+        local_header_x0 = self._scale(TREE_ORIGIN_X - GRID_X * 2)
+        local_header_x1 = self._scale(TREE_ORIGIN_X + GRID_X * 3 + FOCUS_W)
+        self.canvas.create_text(local_header_x0, (header_y0 + header_y1) / 2,
+                                text="NATIONAL FOCUS", anchor="w", fill="#e1d1aa",
+                                font=font(max(10, int(16 * self.canvas_zoom)), "bold"),
+                                tags="grid")
+        self.canvas.create_text(local_header_x1, (header_y0 + header_y1) / 2,
+                                text=f"{self.choice.tag}  |  {self.choice.display_name}", anchor="e",
+                                fill="#b99045", font=font(max(7, int(10 * self.canvas_zoom)), "bold"),
+                                tags="grid")
+
+        tab_y0 = header_y1 + self._scale(8)
+        tab_h = self._scale(30)
+        tab_x = local_header_x0
+        for label in ("POLITICAL", "INDUSTRY", "ARMY", "NAVY", "AIR"):
+            tab_w = self._scale(104 if label != "POLITICAL" else 126)
+            fill = "#332d1d" if label == "POLITICAL" else "#201e14"
+            self.canvas.create_rectangle(tab_x, tab_y0, tab_x + tab_w, tab_y0 + tab_h,
+                                         fill=fill, outline="#5d5132", width=1, tags="grid")
+            self.canvas.create_text(tab_x + tab_w / 2, tab_y0 + tab_h / 2, text=label,
+                                    fill="#c8b887", font=font(max(6, int(8 * self.canvas_zoom)), "bold"),
+                                    tags="grid")
+            tab_x += tab_w + self._scale(6)
+
+    def _draw_slot_grid(self, gx0: int, gx1: int, gy0: int, gy1: int):
+        occupied = self._occupied_positions()
+        duplicates = self._duplicate_positions()
+        for gy in range(gy0, gy1 + 1):
+            for gx in range(gx0, gx1 + 1):
+                x0, y0, x1, y1 = map(self._scale, self._slot_rect_base(gx, gy))
+                major = gx == 0 or gy == 0 or gx % 5 == 0 or gy % 5 == 0
+                fill = "#1b1a10" if (gx, gy) not in occupied else "#242314"
+                outline = HOI4_SLOT_MAJOR if major else HOI4_SLOT_OUTLINE
+                if (gx, gy) in duplicates:
+                    outline = HOI4_NODE_BAD
+                self.canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline,
+                                             width=max(1, int((2 if major else 1) * self.canvas_zoom)),
+                                             tags="grid")
+                if (gx, gy) not in occupied:
+                    px = self._scale(TREE_ORIGIN_X + gx * GRID_X)
+                    py = self._scale(TREE_ORIGIN_Y + gy * GRID_Y)
+                    self._draw_question_icon(
+                        px + self._scale((FOCUS_W - FOCUS_ICON_W) / 2),
+                        py + self._scale(10),
+                        px + self._scale((FOCUS_W + FOCUS_ICON_W) / 2),
+                        py + self._scale(10 + FOCUS_ICON_H),
+                        strong=False,
+                    )
+                if major:
+                    label = f"{gx},{gy}"
+                    self.canvas.create_text(x0 + self._scale(5), y0 + self._scale(4), text=label,
+                                            anchor="nw", fill="#615637",
+                                            font=font(max(5, int(7 * self.canvas_zoom)), mono=True),
+                                            tags="grid")
+
+        ox0, oy0, ox1, oy1 = map(self._scale, self._slot_rect_base(0, 0))
+        self.canvas.create_rectangle(ox0, oy0, ox1, oy1, outline=PALETTE.accent_glow,
+                                     dash=(5, 5), width=max(1, int(2 * self.canvas_zoom)), tags="grid")
+
+    def _draw_grid(self):
+        gx0, gx1, gy0, gy1 = self._tree_grid_bounds()
+        self._draw_focus_window_frame(gx0, gx1, gy0, gy1)
+        self._draw_slot_grid(gx0, gx1, gy0, gy1)
 
     def _get_focus_icon_photo(self, icon: str, size: tuple[int, int]) -> object | None:
         icon = _normalise_focus_icon(icon)
@@ -2167,105 +2307,176 @@ class FocusTreeEditor(tk.Toplevel):
             self.icon_photo_cache[key] = photo
         return photo
 
+    def _uses_placeholder_icon(self, node: FocusNode) -> bool:
+        icon = _normalise_focus_icon(node.icon or "")
+        return icon in {
+            "",
+            SAFE_FOCUS_ICON,
+            "GFX_goal_unknown",
+            "GFX_goal_generic_unknown",
+            "GFX_focus_question_mark",
+        }
+
+    def _draw_question_icon(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        *,
+        strong: bool,
+        selected: bool = False,
+    ) -> list[int]:
+        fill = "#262417" if strong else "#19190f"
+        outline = PALETTE.accent_glow if selected else ("#8e794c" if strong else "#2f2d1c")
+        text = "#d8c7a7" if strong else "#38331f"
+        items = [
+            self.canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline,
+                                         width=max(1, int((2 if strong else 1) * self.canvas_zoom)),
+                                         tags="focus_box" if strong else "grid")
+        ]
+        cx = (x0 + x1) / 2
+        cy = (y0 + y1) / 2
+        r = min(abs(x1 - x0), abs(y1 - y0)) * (0.34 if strong else 0.24)
+        items.append(self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                             fill="#1a1a11" if strong else "",
+                                             outline="#5d5132" if strong else "#292719",
+                                             width=max(1, int(self.canvas_zoom)), tags="focus_box" if strong else "grid"))
+        if strong:
+            for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0), (0.7, -0.7), (-0.7, -0.7), (0.7, 0.7), (-0.7, 0.7)):
+                items.append(self.canvas.create_line(cx, cy, cx + dx * r * 1.25, cy + dy * r * 1.25,
+                                                     fill="#6d5a38", width=max(1, int(self.canvas_zoom)),
+                                                     tags="focus_box"))
+        items.append(self.canvas.create_text(cx, cy - self._scale(1), text="?",
+                                             fill=text,
+                                             font=font(max(12, int((30 if strong else 18) * self.canvas_zoom)), "bold"),
+                                             tags="focus_box" if strong else "grid"))
+        return items
+
+    def _draw_prerequisite_link(self, src: FocusNode, dst: FocusNode):
+        px, py = self._node_canvas_xy(src)
+        x, y = self._node_canvas_xy(dst)
+        sx = px + self._scale(FOCUS_W / 2)
+        sy = py + self._scale(FOCUS_H - 2)
+        dx = x + self._scale(FOCUS_W / 2)
+        dy = y + self._scale(2)
+        mid_y = (sy + dy) / 2
+        width_shadow = max(3, int(5 * self.canvas_zoom))
+        width_gold = max(1, int(2 * self.canvas_zoom))
+        self.canvas.create_line(sx, sy, sx, mid_y, dx, mid_y, dx, dy,
+                                fill="#070706", width=width_shadow, smooth=True,
+                                tags="focus_link")
+        self.canvas.create_line(sx, sy, sx, mid_y, dx, mid_y, dx, dy,
+                                fill="#b99045", width=width_gold, smooth=True,
+                                arrow="last",
+                                arrowshape=(int(12 * self.canvas_zoom), int(14 * self.canvas_zoom), int(5 * self.canvas_zoom)),
+                                tags="focus_link")
+
+    def _draw_focus_node(self, node: FocusNode, duplicates: set[tuple[int, int]]):
+        node.icon = _normalise_focus_icon(node.icon)
+        x, y = self._node_canvas_xy(node)
+        selected = node is self.selected
+        is_duplicate = (node.x, node.y) in duplicates
+        has_effects = bool(node.effects and any(e.command.strip() for e in node.effects))
+        w = self._scale(FOCUS_W)
+        h = self._scale(FOCUS_H)
+        icon_w = self._scale(FOCUS_ICON_W)
+        icon_h = self._scale(FOCUS_ICON_H)
+
+        if is_duplicate:
+            frame = HOI4_NODE_BAD
+            body = "#3b1f18"
+        elif selected:
+            frame = PALETTE.accent_glow
+            body = HOI4_NODE_SELECTED
+        elif has_effects:
+            frame = HOI4_NODE_FRAME
+            body = HOI4_NODE_READY
+        else:
+            frame = HOI4_NODE_FRAME_DARK
+            body = HOI4_NODE_LOCKED
+
+        ids: list[int] = []
+        shadow = self._scale(5)
+        ids.append(self.canvas.create_rectangle(x + shadow, y + shadow, x + w + shadow, y + h + shadow,
+                                                fill=HOI4_NODE_SHADOW, outline="", tags="focus_box"))
+        ids.append(self.canvas.create_rectangle(x, y, x + w, y + h, fill=body, outline="#080807",
+                                                width=max(2, int(4 * self.canvas_zoom)), tags="focus_box"))
+        ids.append(self.canvas.create_rectangle(x + self._scale(3), y + self._scale(3),
+                                                x + w - self._scale(3), y + h - self._scale(3),
+                                                fill="", outline=frame,
+                                                width=max(1, int((3 if selected else 2) * self.canvas_zoom)),
+                                                tags="focus_box"))
+
+        icon_x0 = x + (w - icon_w) / 2
+        icon_y0 = y + self._scale(9)
+        icon_x1 = icon_x0 + icon_w
+        icon_y1 = icon_y0 + icon_h
+        if self._uses_placeholder_icon(node):
+            ids.extend(self._draw_question_icon(icon_x0, icon_y0, icon_x1, icon_y1, strong=True, selected=selected))
+        else:
+            ids.append(self.canvas.create_rectangle(icon_x0, icon_y0, icon_x1, icon_y1,
+                                                    fill="#19180f", outline=frame,
+                                                    width=max(1, int(2 * self.canvas_zoom)), tags="focus_box"))
+            photo = self._get_focus_icon_photo(node.icon, (int(icon_w - self._scale(8)), int(icon_h - self._scale(6))))
+            if photo is not None:
+                ids.append(self.canvas.create_image((icon_x0 + icon_x1) / 2, (icon_y0 + icon_y1) / 2,
+                                                    image=photo, tags="focus_box"))
+            else:
+                ids.extend(self._draw_question_icon(icon_x0, icon_y0, icon_x1, icon_y1, strong=True, selected=selected))
+
+        title_y0 = y + self._scale(88)
+        title_y1 = y + h - self._scale(8)
+        ids.append(self.canvas.create_rectangle(x + self._scale(8), title_y0,
+                                                x + w - self._scale(8), title_y1,
+                                                fill="#111009", outline="#463d26", width=1, tags="focus_box"))
+        title = (node.title or node.focus_id).upper()
+        ids.append(self.canvas.create_text(x + w / 2, (title_y0 + title_y1) / 2,
+                                           text=title, fill="#efe6c9",
+                                           font=font(max(6, int(8 * self.canvas_zoom)), "bold"),
+                                           width=max(48, w - self._scale(18)), tags="focus_box"))
+
+        coord = f"{node.x},{node.y}"
+        ids.append(self.canvas.create_rectangle(x + self._scale(6), y + self._scale(6),
+                                                x + self._scale(38), y + self._scale(20),
+                                                fill="#0b0b07", outline="#40351f", tags="focus_box"))
+        ids.append(self.canvas.create_text(x + self._scale(22), y + self._scale(13), text=coord,
+                                           fill="#c8b887", font=font(max(5, int(6 * self.canvas_zoom)), mono=True),
+                                           tags="focus_box"))
+
+        effect_count = len([e for e in node.effects if e.command.strip()])
+        if effect_count:
+            bx = x + w - self._scale(26)
+            by = y + self._scale(6)
+            ids.append(self.canvas.create_rectangle(bx, by, bx + self._scale(20), by + self._scale(14),
+                                                    fill="#6d5a38", outline="#b99045", tags="focus_box"))
+            ids.append(self.canvas.create_text(bx + self._scale(10), by + self._scale(7), text=str(effect_count),
+                                               fill="#f2ead0", font=font(max(5, int(7 * self.canvas_zoom)), "bold"),
+                                               tags="focus_box"))
+
+        if is_duplicate:
+            ids.append(self.canvas.create_text(x + w / 2, y - self._scale(14), text="SLOT OCCUPIED",
+                                               fill=PALETTE.accent_danger_bright,
+                                               font=font(max(6, int(8 * self.canvas_zoom)), "bold"),
+                                               tags="focus_box"))
+
+        for item in ids:
+            self.focus_item_to_node[item] = node
+
     def _draw_tree(self):
+        self._update_scrollregion()
         self.canvas.delete("all")
         self.focus_item_to_node.clear()
         self._draw_grid()
-        # prerequisite lines first (with smooth bezier-like curves)
+
         lookup = {n.focus_id: n for n in self.doc.nodes}
         for node in self.doc.nodes:
             if node.prerequisite and node.prerequisite in lookup:
-                px, py = self._node_canvas_xy(lookup[node.prerequisite])
-                x, y = self._node_canvas_xy(node)
-                sx = px + self._scale(FOCUS_W / 2)
-                sy = py + self._scale(FOCUS_H)
-                dx = x + self._scale(FOCUS_W / 2)
-                dy = y
-                # Smooth vertical connector with small curve
-                self.canvas.create_line(sx, sy, sx, (sy + dy) / 2, dx, (sy + dy) / 2, dx, dy,
-                                        fill="#b99045", width=max(1, int(2 * self.canvas_zoom)),
-                                        smooth=True, arrow="last",
-                                        arrowshape=(int(10 * self.canvas_zoom), int(12 * self.canvas_zoom), int(4 * self.canvas_zoom)),
-                                        tags="focus_link")
+                self._draw_prerequisite_link(lookup[node.prerequisite], node)
 
+        duplicates = self._duplicate_positions()
         for node in self.doc.nodes:
-            node.icon = _normalise_focus_icon(node.icon)
-            x, y = self._node_canvas_xy(node)
-            selected = node is self.selected
-            has_effects = bool(node.effects and any(e.command.strip() for e in node.effects))
-            has_prereq = bool(node.prerequisite)
-            w = self._scale(FOCUS_W)
-            h = self._scale(FOCUS_H)
-
-            # Node body color: slightly different if selected or has effects
-            if selected:
-                body_fill = "#3b3b29"
-                outline = PALETTE.accent_glow
-                lw = max(2, int(4 * self.canvas_zoom))
-            else:
-                body_fill = "#2f3022"
-                outline = "#6d5a38"
-                lw = max(1, int(2 * self.canvas_zoom))
-
-            ids = []
-            # Main card
-            ids.append(self.canvas.create_rectangle(x, y, x + w, y + h, fill=body_fill,
-                                                     outline=outline, width=lw, tags="focus_box"))
-            # Top accent bar (teal for selected, dim for normal, gold if has effects but no prereq)
-            bar_color = PALETTE.accent_glow if selected else ("#b99045" if has_effects else "#3b3b29")
-            ids.append(self.canvas.create_rectangle(x + lw, y + lw, x + w - lw, y + self._scale(4),
-                                                     fill=bar_color, outline="", tags="focus_box"))
-
-            # Icon well
-            icon_x0, icon_y0 = x + self._scale(18), y + self._scale(9)
-            icon_x1, icon_y1 = x + w - self._scale(18), y + self._scale(68)
-            ids.append(self.canvas.create_rectangle(icon_x0, icon_y0, icon_x1, icon_y1,
-                                                     fill="#211d14", outline="#5c4e31", width=1,
-                                                     tags="focus_box"))
-            photo = self._get_focus_icon_photo(node.icon, (int(icon_x1 - icon_x0 - 8), int(icon_y1 - icon_y0 - 6)))
-            if photo is not None:
-                item = self.canvas.create_image((icon_x0 + icon_x1) / 2, (icon_y0 + icon_y1) / 2,
-                                                image=photo, tags="focus_box")
-                ids.append(item)
-            else:
-                icon_short = (node.icon.replace("GFX_goal_generic_", "")
-                              .replace("GFX_goal_", "").replace("GFX_focus_", "")
-                              .replace("_", " "))[:18]
-                ids.append(self.canvas.create_text(x + w / 2, y + self._scale(38), text=icon_short,
-                                                    fill=PALETTE.text_dim, font=font(max(6, int(7 * self.canvas_zoom))),
-                                                    width=max(50, w - self._scale(28)), tags="focus_box"))
-
-            # Focus title
-            ids.append(self.canvas.create_text(x + w / 2, y + self._scale(82), text=node.title or node.focus_id,
-                                                fill=PALETTE.text_primary,
-                                                font=font(max(7, int(9 * self.canvas_zoom)), "bold"),
-                                                width=max(60, w - self._scale(14)), tags="focus_box"))
-            # Focus ID (smaller, dimmer)
-            ids.append(self.canvas.create_text(x + w / 2, y + self._scale(110), text=node.focus_id,
-                                                fill=PALETTE.text_dim,
-                                                font=font(max(5, int(6 * self.canvas_zoom))),
-                                                width=max(60, w - self._scale(10)), tags="focus_box"))
-
-            # Effects badge (top-right corner)
-            effect_count = len([e for e in node.effects if e.command.strip()])
-            if effect_count:
-                bx = x + w - self._scale(3)
-                by = y + self._scale(3)
-                br = self._scale(9)
-                ids.append(self.canvas.create_oval(bx - br * 2, by, bx, by + br * 2,
-                                                    fill="#6d5a38", outline=PALETTE.accent_dim, tags="focus_box"))
-                ids.append(self.canvas.create_text(bx - br, by + br, text=str(effect_count),
-                                                    fill=PALETTE.accent, font=font(max(6, int(7 * self.canvas_zoom)), "bold"),
-                                                    tags="focus_box"))
-
-            # Cost badge (top-left)
-            cost_str = f"⏱{node.cost}d"
-            ids.append(self.canvas.create_text(x + self._scale(8), y + self._scale(12), text=cost_str,
-                                                fill=PALETTE.text_dim, font=font(max(5, int(6 * self.canvas_zoom))),
-                                                anchor="nw", tags="focus_box"))
-
-            for item in ids:
-                self.focus_item_to_node[item] = node
+            self._draw_focus_node(node, duplicates)
         self.canvas.tag_raise("focus_box")
 
     def _node_at(self, event) -> FocusNode | None:
@@ -2282,6 +2493,10 @@ class FocusTreeEditor(tk.Toplevel):
         if node:
             self.drag_node = node
             self.drag_start = (self.canvas.canvasx(event.x), self.canvas.canvasy(event.y))
+            pointer_x = self._unscale(self.drag_start[0])
+            pointer_y = self._unscale(self.drag_start[1])
+            node_x, node_y = self._base_node_xy(node)
+            self.drag_offset = (pointer_x - node_x, pointer_y - node_y)
             self._select_node(node)
         else:
             self.canvas.scan_mark(event.x, event.y)
@@ -2291,18 +2506,26 @@ class FocusTreeEditor(tk.Toplevel):
         if self.drag_node:
             cx = self._unscale(self.canvas.canvasx(event.x))
             cy = self._unscale(self.canvas.canvasy(event.y))
-            gx = round((cx - TREE_ORIGIN_X - FOCUS_W / 2) / GRID_X)
-            gy = round((cy - TREE_ORIGIN_Y - FOCUS_H / 2) / GRID_Y)
-            self.drag_node.x = max(self.min_grid, min(self.max_grid, int(gx)))
-            self.drag_node.y = max(self.min_grid, min(self.max_grid, int(gy)))
-            self.dirty = True
-            self._draw_tree()
-            self._render_inspector()
+            left = cx - self.drag_offset[0]
+            top = cy - self.drag_offset[1]
+            gx = max(self.min_grid, min(self.max_grid, int(round((left - TREE_ORIGIN_X) / GRID_X))))
+            gy = max(self.min_grid, min(self.max_grid, int(round((top - TREE_ORIGIN_Y) / GRID_Y))))
+            if (gx, gy) != (self.drag_node.x, self.drag_node.y):
+                if self._can_move_node_to(self.drag_node, gx, gy):
+                    self.drag_node.x = gx
+                    self.drag_node.y = gy
+                    self.dirty = True
+                    self._draw_tree()
+                    self._render_inspector()
+                    self._status(f"{self.drag_node.focus_id} placed at HOI4 slot x={gx}, y={gy}.")
+                else:
+                    self._status(f"Slot x={gx}, y={gy} is occupied. Move the other focus first.", error=True)
         else:
             self.canvas.scan_dragto(event.x, event.y, gain=1)
 
     def _on_canvas_release(self, _event):
         self.drag_node = None
+        self.drag_offset = (0.0, 0.0)
 
     def _clear_selection(self):
         self.selected = None
@@ -2314,18 +2537,50 @@ class FocusTreeEditor(tk.Toplevel):
         self._draw_tree()
         self._render_inspector()
 
+    def _next_open_grid_position(self) -> tuple[int, int]:
+        occupied = self._occupied_positions()
+        if self.selected:
+            start_x = self.selected.x
+            start_y = self.selected.y + 1
+        elif self.doc.nodes:
+            start_x = 0
+            start_y = max(n.y for n in self.doc.nodes) + 1
+        else:
+            start_x = 0
+            start_y = 0
+        start_x = max(self.min_grid, min(self.max_grid, start_x))
+        start_y = max(self.min_grid, min(self.max_grid, start_y))
+        if (start_x, start_y) not in occupied:
+            return start_x, start_y
+
+        for radius in range(1, 18):
+            for dy in range(-radius, radius + 1):
+                for dx in range(-radius, radius + 1):
+                    if abs(dx) != radius and abs(dy) != radius:
+                        continue
+                    gx = max(self.min_grid, min(self.max_grid, start_x + dx))
+                    gy = max(self.min_grid, min(self.max_grid, start_y + dy))
+                    if (gx, gy) not in occupied:
+                        return gx, gy
+        for gy in range(0, self.max_grid + 1):
+            for gx in range(self.min_grid, self.max_grid + 1):
+                if (gx, gy) not in occupied:
+                    return gx, gy
+        return start_x, start_y
+
     def _new_focus(self):
         base = f"{self.choice.tag}_new_focus"
         existing = {n.focus_id for n in self.doc.nodes}
         idx = 1
         while f"{base}_{idx}" in existing:
             idx += 1
-        y = 0 if not self.doc.nodes else min(self.max_grid, max(n.y for n in self.doc.nodes) + 1)
-        node = FocusNode(f"{base}_{idx}", "New Focus", "Describe what this focus does.", 0, y)
+        x, y = self._next_open_grid_position()
+        node = FocusNode(f"{base}_{idx}", "New Focus", "Describe what this focus does.", x, y)
         self.doc.nodes.append(node)
         self.dirty = True
         self._select_node(node)
-        self._status("New focus added. Drag it around or edit it on the right.")
+        self.after_idle(lambda n=node: self._center_tree_view(n))
+        self._status(f"New focus added at the next open HOI4 slot: x={x}, y={y}.")
 
     def _clear_inspector(self):
         for child in self.inspect_body.winfo_children():
@@ -2397,11 +2652,13 @@ class FocusTreeEditor(tk.Toplevel):
                             highlightbackground=PALETTE.border)
         preview.pack(side="left")
         photo = self._get_focus_icon_photo(node.icon, (86, 50))
-        if photo is not None:
+        if photo is not None and not self._uses_placeholder_icon(node):
             preview.create_image(48, 29, image=photo)
         else:
-            preview.create_text(48, 29, text="no preview", fill=PALETTE.text_dim, font=font(8))
-        tk.Label(preview_row, text="Rendered preview when the .gfx texture can be opened.",
+            preview.create_rectangle(8, 5, 88, 53, fill="#262417", outline="#8e794c", width=2)
+            preview.create_oval(28, 12, 68, 52, fill="#1a1a11", outline="#5d5132")
+            preview.create_text(48, 30, text="?", fill="#d8c7a7", font=font(24, "bold"))
+        tk.Label(preview_row, text="The canvas uses the same question-mark placeholder for new or missing icons.",
                  bg=PALETTE.bg_panel_alt, fg=PALETTE.text_dim, font=font(8), wraplength=220,
                  justify="left").pack(side="left", padx=(10, 0), fill="x", expand=True)
         FancyButton(icon_panel, text="CHOOSE IN-GAME ICON", command=self._open_icon_picker,
@@ -2499,6 +2756,13 @@ class FocusTreeEditor(tk.Toplevel):
         except ValueError:
             return
         parsed = max(low, min(high, parsed))
+        if attr in {"x", "y"}:
+            target_x = parsed if attr == "x" else node.x
+            target_y = parsed if attr == "y" else node.y
+            if (target_x, target_y) != (node.x, node.y) and not self._can_move_node_to(node, target_x, target_y):
+                self._status(f"Slot x={target_x}, y={target_y} is occupied. Pick an empty HOI4 focus slot.", error=True)
+                self.after_idle(self._render_inspector)
+                return
         if getattr(node, attr) != parsed:
             setattr(node, attr, parsed)
             self.dirty = True
@@ -2659,12 +2923,18 @@ class FocusTreeEditor(tk.Toplevel):
         if _is_shared_branch_file(self.doc.file_path):
             issues.append(f"Refusing to save country tree into shared/branch file: {self.doc.file_path.name}")
         seen = set()
+        occupied: dict[tuple[int, int], str] = {}
         for node in self.doc.nodes:
             if not node.focus_id:
                 issues.append("A focus has an empty ID.")
             if node.focus_id in seen:
                 issues.append(f"Duplicate focus ID: {node.focus_id}")
             seen.add(node.focus_id)
+            pos = (node.x, node.y)
+            if pos in occupied:
+                issues.append(f"{node.focus_id} overlaps {occupied[pos]} at HOI4 slot x={node.x}, y={node.y}.")
+            else:
+                occupied[pos] = node.focus_id
             if not re.fullmatch(r"[A-Za-z0-9_\.\-]+", node.focus_id or ""):
                 issues.append(f"Focus ID has invalid characters: {node.focus_id}")
             if (node.icon or "").endswith("_shine"):
