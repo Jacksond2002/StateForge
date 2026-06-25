@@ -635,10 +635,6 @@ class CountryCreatorDialog:
         self.air_xp_var = tk.StringVar(value="0")
         self.research_slots_var = tk.StringVar(value="3")
         self.remove_old_cores_var = tk.BooleanVar(value=True)
-        self.create_army_var = tk.BooleanVar(value=True)
-        self.infantry_var = tk.StringVar(value="6")
-        self.cavalry_var = tk.StringVar(value="1")
-        self.garrison_var = tk.StringVar(value="2")
         self.state_search_var = tk.StringVar()
         self.ruling_party_var = tk.StringVar(value="neutrality")
         self.pop_vars: dict[str, tk.StringVar] = {
@@ -659,7 +655,29 @@ class CountryCreatorDialog:
 
         SectionHeader(outer, "Create new country", bg=PALETTE.bg_void).pack(fill="x", pady=(0, 10))
 
-        form = tk.Frame(outer, bg=PALETTE.bg_void)
+        scroll_wrap = tk.Frame(outer, bg=PALETTE.border)
+        scroll_wrap.pack(fill="both", expand=True, pady=(0, 10))
+        scroll_wrap.grid_rowconfigure(0, weight=1)
+        scroll_wrap.grid_columnconfigure(0, weight=1)
+        self.form_canvas = tk.Canvas(scroll_wrap, bg=PALETTE.bg_void, highlightthickness=0, bd=0)
+        form_scroll = ttk.Scrollbar(scroll_wrap, orient="vertical", command=self.form_canvas.yview,
+                                    style="StateForge.Vertical.TScrollbar")
+        self.form_canvas.configure(yscrollcommand=form_scroll.set)
+        self.form_canvas.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
+        form_scroll.grid(row=0, column=1, sticky="ns", padx=(0, 1), pady=1)
+
+        body = tk.Frame(self.form_canvas, bg=PALETTE.bg_void, padx=12, pady=12)
+        self.form_body_id = self.form_canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda _e: self.form_canvas.configure(scrollregion=self.form_canvas.bbox("all")))
+        self.form_canvas.bind("<Configure>", lambda e: self.form_canvas.itemconfigure(self.form_body_id, width=e.width))
+        self.form_canvas.bind("<MouseWheel>", self._on_form_mousewheel)
+        body.bind("<MouseWheel>", self._on_form_mousewheel)
+        self.form_canvas.bind("<Button-4>", lambda _e: self.form_canvas.yview_scroll(-3, "units"))
+        self.form_canvas.bind("<Button-5>", lambda _e: self.form_canvas.yview_scroll(3, "units"))
+        body.bind("<Button-4>", lambda _e: self.form_canvas.yview_scroll(-3, "units"))
+        body.bind("<Button-5>", lambda _e: self.form_canvas.yview_scroll(3, "units"))
+
+        form = tk.Frame(body, bg=PALETTE.bg_void)
         form.pack(fill="x")
         form.grid_columnconfigure(1, weight=1)
         form.grid_columnconfigure(3, weight=1)
@@ -681,7 +699,7 @@ class CountryCreatorDialog:
                     hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright,
                     min_width_px=72).grid(row=0, column=1, padx=(6, 0))
 
-        stats = tk.Frame(outer, bg=PALETTE.bg_panel, padx=12, pady=10)
+        stats = tk.Frame(body, bg=PALETTE.bg_panel, padx=12, pady=10)
         stats.pack(fill="x", pady=(14, 10))
         SectionHeader(stats, "Starting stockpiles / points", bg=PALETTE.bg_panel).pack(fill="x", pady=(0, 8))
         stats_grid = tk.Frame(stats, bg=PALETTE.bg_panel)
@@ -697,7 +715,7 @@ class CountryCreatorDialog:
                      font=font(8, "bold")).grid(row=0, column=col, sticky="w", padx=4)
             dark_entry(stats_grid, textvariable=var, width=8).grid(row=1, column=col, sticky="ew", padx=4, ipady=4)
 
-        gov_panel = tk.Frame(outer, bg=PALETTE.bg_panel, padx=12, pady=10)
+        gov_panel = tk.Frame(body, bg=PALETTE.bg_panel, padx=12, pady=10)
         gov_panel.pack(fill="x", pady=(0, 10))
         SectionHeader(gov_panel, "Government & politics", bg=PALETTE.bg_panel).pack(fill="x", pady=(0, 8))
         gov_row = tk.Frame(gov_panel, bg=PALETTE.bg_panel)
@@ -726,25 +744,8 @@ class CountryCreatorDialog:
         self.pop_total_lbl.pack(fill="x", pady=(6, 0))
         self._update_pop_total()
 
-        army_panel = tk.Frame(outer, bg=PALETTE.bg_panel, padx=12, pady=10)
-        army_panel.pack(fill="x", pady=(0, 10))
-        SectionHeader(army_panel, "Starter army / OOB", bg=PALETTE.bg_panel).pack(fill="x", pady=(0, 8))
-        self._checkbutton(
-            army_panel,
-            "Create standard 1936 army templates and spawn divisions inside the first selected home state",
-            self.create_army_var,
-        ).pack(anchor="w", pady=(0, 8))
-        army_grid = tk.Frame(army_panel, bg=PALETTE.bg_panel)
-        army_grid.pack(fill="x")
-        army_fields = [("Infantry divisions", self.infantry_var), ("Cavalry brigades", self.cavalry_var), ("Garrison brigades", self.garrison_var)]
-        for col, (label, var) in enumerate(army_fields):
-            army_grid.grid_columnconfigure(col, weight=1)
-            tk.Label(army_grid, text=label, bg=PALETTE.bg_panel, fg=PALETTE.text_secondary,
-                     font=font(8, "bold")).grid(row=0, column=col, sticky="w", padx=4)
-            dark_entry(army_grid, textvariable=var, width=10).grid(row=1, column=col, sticky="ew", padx=4, ipady=4)
-
-        selector_panel = tk.Frame(outer, bg=PALETTE.bg_panel, padx=12, pady=10)
-        selector_panel.pack(fill="both", expand=True, pady=(0, 10))
+        selector_panel = tk.Frame(body, bg=PALETTE.bg_panel, padx=12, pady=10)
+        selector_panel.pack(fill="x", pady=(0, 10))
         SectionHeader(selector_panel, "Starting province/state selector", bg=PALETTE.bg_panel).pack(fill="x", pady=(0, 6))
         tk.Label(
             selector_panel,
@@ -800,7 +801,7 @@ class CountryCreatorDialog:
         button_row.pack(fill="x", pady=(0, 10))
         button_row.grid_columnconfigure(0, weight=1)
         button_row.grid_columnconfigure(1, weight=1)
-        FancyButton(button_row, text="CREATE COUNTRY + ARMY", command=self._create_country,
+        FancyButton(button_row, text="CREATE COUNTRY", command=self._create_country,
                     bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
                     border_color=PALETTE.accent_good, height_px=42, min_width_px=190).grid(row=0, column=0, sticky="ew", padx=(0, 6))
         FancyButton(button_row, text="CANCEL", command=self.window.destroy,
@@ -814,7 +815,12 @@ class CountryCreatorDialog:
         )
         self.status_box.pack(side="bottom", fill="x")
         self.status_box.configure(state="disabled")
-        self._status("Ready. Pick a country name, color, leader, starting stats, army size, and at least one starting state.")
+        self._status("Ready. Pick a country name, color, leader, starting stats, politics, and at least one starting state.")
+
+    def _on_form_mousewheel(self, event):
+        delta = getattr(event, "delta", 0)
+        if delta:
+            self.form_canvas.yview_scroll(int(-1 * (delta / 120)), "units")
 
     def _checkbutton(self, parent, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
         return tk.Checkbutton(
@@ -985,9 +991,6 @@ class CountryCreatorDialog:
             navy_xp = _parse_int(self.navy_xp_var.get(), "Navy XP")
             air_xp = _parse_int(self.air_xp_var.get(), "Air XP")
             research_slots = _parse_int(self.research_slots_var.get(), "Research slots", minimum=1, maximum=10)
-            infantry = _parse_int(self.infantry_var.get(), "Infantry divisions", minimum=0, maximum=200)
-            cavalry = _parse_int(self.cavalry_var.get(), "Cavalry brigades", minimum=0, maximum=200)
-            garrison = _parse_int(self.garrison_var.get(), "Garrison brigades", minimum=0, maximum=200)
             result = create_country_files(
                 self.game_folder, self.mod_folder, self.summaries,
                 country_name=self.country_name_var.get(), tag=self.tag_var.get(),
@@ -996,8 +999,8 @@ class CountryCreatorDialog:
                 political_power=pp, command_power=cp, army_xp=army_xp,
                 navy_xp=navy_xp, air_xp=air_xp, research_slots=research_slots,
                 remove_old_cores_claims=self.remove_old_cores_var.get(),
-                create_starter_army=self.create_army_var.get(),
-                infantry_divisions=infantry, cavalry_divisions=cavalry, garrison_divisions=garrison,
+                create_starter_army=False,
+                infantry_divisions=0, cavalry_divisions=0, garrison_divisions=0,
                 ruling_party=self.ruling_party_var.get(),
                 popularities=self._current_popularities(),
             )
