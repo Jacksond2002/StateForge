@@ -63,13 +63,14 @@ from editor_window import open_editor
 from ui_theme import (
     PALETTE, font, FancyButton, apply_window_chrome, bring_to_front,
     log_exception, ERROR_LOG_FILE, style_stateforge_ttk, load_logo_photo, asset_path,
+    HelpBox, add_tooltip,
 )
 from geo_map_builder import get_or_build_geo_map_data, GeoBuildError
 from loading_screen import LoadingScreen
 from patch_checker import run_patch_check
 from mod_backup_manager import create_snapshot, list_snapshots, snapshot_dir, open_folder_in_file_manager
 from mod_guard import register_game_root, register_mod_root
-from updater import open_update_dialog
+from updater import open_update_dialog, auto_check_for_updates
 from version import APP_VERSION
 import dialogs
 
@@ -601,9 +602,18 @@ class StateForgeApp:
                     bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
                     hover_bg=PALETTE.btn_olive_hover,
                     border_color=PALETTE.btn_olive_border,
-                    height_px=32, font_size=8, min_width_px=190).pack(side="right", padx=(8, 0))
+                    height_px=32, font_size=8, min_width_px=190,
+                    tooltip="Check GitHub Releases for a newer StateForge installer.").pack(side="right", padx=(8, 0))
         tk.Label(title_row, text=f"v{APP_VERSION}", bg=_PARCH, fg=_TEXT_DIM,
                  font=font(8, "bold")).pack(side="right", padx=(0, 8))
+        HelpBox(
+            f,
+            "Setup flow",
+            "Pick the HOI4 install, pick the mod folder, create one safety snapshot, then launch. StateForge writes only to the mod folder unless a dialog explicitly says otherwise.",
+            bg=_PARCH,
+            wraplength=740,
+            compact=True,
+        ).pack(fill="x", pady=(8, 0))
 
         # ── Step 01: Game folder ──────────────────────────────────
         self._game_card = _StepCard(f, "01", "Hearts of Iron IV – Game Folder")
@@ -611,6 +621,14 @@ class StateForgeApp:
 
         c = self._game_card._content
         _PathBox(c, self.game_folder_path).pack(fill="x", pady=(0, 9))
+        HelpBox(
+            c,
+            "Game folder",
+            "Select the real Hearts of Iron IV installation folder, the one that contains hoi4.exe and the vanilla common, history, map, gfx, and interface folders.",
+            bg=_PARCH,
+            wraplength=720,
+            compact=True,
+        ).pack(fill="x", pady=(0, 8))
         game_action_row = tk.Frame(c, bg=_PARCH)
         game_action_row.pack(fill="x", pady=(0, 0))
         self._game_msg_lbl = tk.Label(game_action_row, text="", bg=_PARCH,
@@ -622,7 +640,8 @@ class StateForgeApp:
                     bg=PALETTE.btn_green, fg=PALETTE.btn_green_text,
                     hover_bg=PALETTE.btn_green_hover,
                     border_color=PALETTE.btn_green_border,
-                    height_px=40, font_size=10, min_width_px=330).pack(side="right")
+                    height_px=40, font_size=10, min_width_px=330,
+                    tooltip="Browse to the HOI4 install folder that contains hoi4.exe.").pack(side="right")
 
         # ── Step 02: Mod folder ───────────────────────────────────
         self._mod_card = _StepCard(f, "02", "Mod Folder")
@@ -630,6 +649,14 @@ class StateForgeApp:
 
         c = self._mod_card._content
         _PathBox(c, self.mod_folder_path).pack(fill="x", pady=(0, 9))
+        HelpBox(
+            c,
+            "Mod folder",
+            "Select the actual mod folder StateForge should edit. If folders are missing, Scaffold creates the required HOI4 structure without deleting your work.",
+            bg=_PARCH,
+            wraplength=720,
+            compact=True,
+        ).pack(fill="x", pady=(0, 8))
         btn_row = tk.Frame(c, bg=_PARCH)
         btn_row.pack(fill="x", pady=(0, 4))
         FancyButton(btn_row, text="📁  SELECT MOD FOLDER",
@@ -637,13 +664,15 @@ class StateForgeApp:
                     bg=PALETTE.btn_green, fg=PALETTE.btn_green_text,
                     hover_bg=PALETTE.btn_green_hover,
                     border_color=PALETTE.btn_green_border,
-                    height_px=40, font_size=10, min_width_px=200).pack(side="left", padx=(0, 8))
+                    height_px=40, font_size=10, min_width_px=200,
+                    tooltip="Browse to the mod folder StateForge should write into.").pack(side="left", padx=(0, 8))
         FancyButton(btn_row, text="＋  CREATE NEW MOD",
                     command=self._create_mod,
                     bg=PALETTE.btn_green, fg=PALETTE.btn_green_text,
                     hover_bg=PALETTE.btn_green_hover,
                     border_color=PALETTE.btn_green_border,
-                    height_px=40, font_size=10, min_width_px=190).pack(side="left")
+                    height_px=40, font_size=10, min_width_px=190,
+                    tooltip="Create a fresh HOI4 mod folder and descriptor.").pack(side="left")
         self._mod_msg_lbl = tk.Label(c, text="", bg=_PARCH,
                                      fg=_TEXT_DIM, font=font(9),
                                      anchor="w", justify="left", wraplength=600)
@@ -654,7 +683,8 @@ class StateForgeApp:
                                          bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
                                          hover_bg=PALETTE.btn_olive_hover,
                                          border_color=PALETTE.btn_olive_border,
-                                         height_px=38, font_size=9)
+                                         height_px=38, font_size=9,
+                                         tooltip="Create missing required mod folders without deleting existing files.")
         self._scaffold_btn.pack(fill="x", pady=(6, 0))
         self._scaffold_btn.set_enabled(False)
 
@@ -663,6 +693,14 @@ class StateForgeApp:
         self._launch_card.pack(fill="x", pady=(0, 0))
 
         c = self._launch_card._content
+        HelpBox(
+            c,
+            "Safety gate",
+            "The first launch requires a mod snapshot. Snapshots live inside .stateforge_snapshots and let you restore the mod if a generated file is not what you wanted.",
+            bg=_PARCH,
+            wraplength=720,
+            compact=True,
+        ).pack(fill="x", pady=(0, 8))
         self._backup_msg_lbl = tk.Label(c, text="", bg=_PARCH,
                                         fg=_TEXT_DIM, font=font(9),
                                         anchor="w", justify="left", wraplength=760)
@@ -676,6 +714,7 @@ class StateForgeApp:
             hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border,
             height_px=36, font_size=10, min_width_px=240,
+            tooltip="Create a timestamped backup of the current mod folder before editing.",
         )
         self._backup_btn.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self._backup_folder_btn = FancyButton(
@@ -685,6 +724,7 @@ class StateForgeApp:
             hover_bg=PALETTE.btn_olive_hover,
             border_color=PALETTE.btn_olive_border,
             height_px=36, font_size=9, min_width_px=210,
+            tooltip="Open the folder where mod safety snapshots are stored.",
         )
         self._backup_folder_btn.pack(side="left")
 
@@ -695,7 +735,8 @@ class StateForgeApp:
                                       bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
                                       hover_bg=PALETTE.btn_olive_hover,
                                       border_color=PALETTE.btn_olive_border,
-                                      height_px=42, font_size=9, min_width_px=250)
+                                      height_px=42, font_size=9, min_width_px=250,
+                                      tooltip="Run StateForge patch checks before opening the editor.")
         self._patch_btn.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self._patch_btn.set_enabled(False)
 
@@ -705,7 +746,8 @@ class StateForgeApp:
                                           fg=PALETTE.btn_dark_green_text,
                                           hover_bg=PALETTE.btn_dark_green_hover,
                                           border_color=PALETTE.btn_dark_green_border,
-                                          height_px=42, font_size=12, min_width_px=360)
+                                          height_px=42, font_size=12, min_width_px=360,
+                                          tooltip="Open the full editor once setup, validation, and backup are ready.")
         self._initiate_btn.pack(side="left", fill="x", expand=True)
         self._initiate_btn.set_enabled(False)
 
@@ -713,6 +755,7 @@ class StateForgeApp:
                                    fg=_TEXT_DIM, font=("Segoe UI", 9),
                                    anchor="w", justify="left", wraplength=600)
         self._diag_lbl.pack(fill="x", pady=(6, 0))
+        add_tooltip(self._diag_lbl, "Shows the exact setup requirement that is still blocking launch.")
 
     # ── folder selection ────────────────────────────────────────────────────
 
@@ -1299,6 +1342,7 @@ def main():
             except OSError:
                 pass
 
+    auto_check_for_updates(root)
     root.focus_force()
     root.mainloop()
 

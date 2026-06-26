@@ -310,3 +310,28 @@ class UpdateDialog(tk.Toplevel):
 
 def open_update_dialog(parent: tk.Misc) -> UpdateDialog:
     return UpdateDialog(parent)
+
+
+def auto_check_for_updates(parent: tk.Misc, *, delay_ms: int = 3500) -> None:
+    """Silent startup check; opens the updater only when a newer installer exists."""
+
+    def start_check():
+        def worker():
+            try:
+                release = fetch_latest_release(timeout=10)
+                if not release.asset or not is_newer_version(release.version, APP_VERSION):
+                    return
+            except Exception:
+                return
+
+            try:
+                parent.after(0, lambda: UpdateDialog(parent))
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    try:
+        parent.after(delay_ms, start_check)
+    except tk.TclError:
+        pass

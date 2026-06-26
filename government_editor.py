@@ -43,7 +43,7 @@ from clausewitz_text import (
 from mod_guard import guard_path
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
-    style_stateforge_ttk, dark_entry, log_exception,
+    style_stateforge_ttk, dark_entry, log_exception, HelpBox, add_tooltip,
 )
 
 
@@ -334,6 +334,14 @@ class GovernmentEditorDialog(tk.Toplevel):
                  fg=PALETTE.text_primary, font=font(15, "bold")).pack(anchor="w")
         tk.Label(outer, text="Government & politics", bg=PALETTE.bg_void,
                  fg=PALETTE.text_secondary, font=font(9)).pack(anchor="w", pady=(0, 14))
+        HelpBox(
+            outer,
+            "Politics rule",
+            "Ruling party must be one of HOI4's four ideology groups. Party popularities must add to exactly 100 before the file is saved.",
+            bg=PALETTE.bg_void,
+            wraplength=460,
+            compact=True,
+        ).pack(fill="x", pady=(0, 12))
 
         # -- ruling party + election settings ------------------------------
         gov_panel = tk.Frame(outer, bg=PALETTE.bg_panel, padx=14, pady=12)
@@ -350,18 +358,23 @@ class GovernmentEditorDialog(tk.Toplevel):
             state="readonly", style="StateForge.TCombobox",
         )
         party_combo.pack(side="left", fill="x", expand=True, ipady=3)
+        add_tooltip(party_combo, "Choose the ideology group that starts in power.")
 
         row2 = tk.Frame(gov_panel, bg=PALETTE.bg_panel)
         row2.pack(fill="x", pady=(0, 8))
         tk.Label(row2, text="Last Election", bg=PALETTE.bg_panel, fg=PALETTE.text_secondary,
                  font=font(9, "bold"), width=16, anchor="w").pack(side="left")
-        dark_entry(row2, textvariable=self.last_election_var).pack(side="left", fill="x", expand=True, ipady=4)
+        last_entry = dark_entry(row2, textvariable=self.last_election_var)
+        last_entry.pack(side="left", fill="x", expand=True, ipady=4)
+        add_tooltip(last_entry, "Use HOI4 date format such as 1936.1.1.")
 
         row3 = tk.Frame(gov_panel, bg=PALETTE.bg_panel)
         row3.pack(fill="x", pady=(0, 8))
         tk.Label(row3, text="Election Frequency", bg=PALETTE.bg_panel, fg=PALETTE.text_secondary,
                  font=font(9, "bold"), width=16, anchor="w").pack(side="left")
-        dark_entry(row3, textvariable=self.frequency_var, width=10).pack(side="left", ipady=4)
+        freq_entry = dark_entry(row3, textvariable=self.frequency_var, width=10)
+        freq_entry.pack(side="left", ipady=4)
+        add_tooltip(freq_entry, "Election frequency in months.")
         tk.Label(row3, text="months", bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
                  font=font(8)).pack(side="left", padx=(6, 0))
 
@@ -390,6 +403,7 @@ class GovernmentEditorDialog(tk.Toplevel):
                      font=font(9, "bold"), width=16, anchor="w").pack(side="left")
             entry = dark_entry(row, textvariable=self.pop_vars[key], width=8)
             entry.pack(side="left", ipady=4)
+            add_tooltip(entry, f"Starting {label} popularity percent. All four rows must total 100.")
             tk.Label(row, text="%", bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(9)).pack(side="left", padx=(4, 0))
             entry.bind("<KeyRelease>", lambda _e: self._update_total())
 
@@ -407,7 +421,8 @@ class GovernmentEditorDialog(tk.Toplevel):
         btn_row.pack(fill="x")
         FancyButton(btn_row, text="SAVE GOVERNMENT", command=self._save, bg="#26391f",
                     fg=PALETTE.accent_good_bright, hover_bg="#314b29", border_color=PALETTE.accent_good,
-                    height_px=42, font_size=10).pack(side="left", fill="x", expand=True, padx=(0, 8))
+                    height_px=42, font_size=10,
+                    tooltip="Validate and write politics into the country's history file.").pack(side="left", fill="x", expand=True, padx=(0, 8))
         FancyButton(btn_row, text="CANCEL", command=self.destroy, bg=PALETTE.bg_field,
                     fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright,
                     height_px=42, font_size=10, min_width_px=110).pack(side="left")

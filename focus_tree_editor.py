@@ -44,7 +44,7 @@ from mod_guard import guard_path
 from start_date_manager import load_start_date_choices
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
-    style_stateforge_ttk, dark_entry, dark_listbox, log_exception, asset_path,
+    style_stateforge_ttk, dark_entry, dark_listbox, log_exception, asset_path, HelpBox, add_tooltip,
 )
 from gfx_index import (
     scan_gfx_sprites,
@@ -1640,6 +1640,14 @@ class FocusTreeLauncher(tk.Toplevel):
                  font=font(20, "bold")).pack(anchor="w")
         tk.Label(top, text="Pick a country to inspect its setup, starting spirits, owned states, and focus tree.",
                  bg=PALETTE.bg_void, fg=PALETTE.text_secondary, font=font(10)).pack(anchor="w", pady=(4, 0))
+        HelpBox(
+            top,
+            "Focus workflow",
+            "Choose a country, inspect its setup, then edit the focus tree. Mod focus trees override vanilla for that country, and saves stay inside the mod folder.",
+            bg=PALETTE.bg_void,
+            wraplength=780,
+            compact=True,
+        ).pack(fill="x", pady=(10, 0))
 
         body = tk.PanedWindow(self, orient="horizontal", sashwidth=4, bg=PALETTE.border, bd=0)
         body.pack(fill="both", expand=True, padx=18, pady=(0, 18))
@@ -1654,6 +1662,7 @@ class FocusTreeLauncher(tk.Toplevel):
         self.search_var = tk.StringVar()
         search_entry = dark_entry(left_panel, textvariable=self.search_var)
         search_entry.pack(fill="x", ipady=3, pady=(6, 10))
+        add_tooltip(search_entry, "Filter countries by tag or display name.")
         self.search_var.trace_add("write", lambda *_: self._populate_list())
 
         list_wrap = tk.Frame(left_panel, bg=PALETTE.border)
@@ -1672,6 +1681,14 @@ class FocusTreeLauncher(tk.Toplevel):
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.inner_id, width=e.width))
 
         SectionHeader(detail_panel, "Country overview", bg=PALETTE.bg_void).pack(fill="x", pady=(0, 8))
+        HelpBox(
+            detail_panel,
+            "Country overview",
+            "Use this page to confirm the country setup before editing focus trees, spirits, flags, portraits, or linked events.",
+            bg=PALETTE.bg_void,
+            wraplength=620,
+            compact=True,
+        ).pack(fill="x", pady=(0, 8))
         detail_wrap = tk.Frame(detail_panel, bg=PALETTE.border)
         detail_wrap.pack(fill="both", expand=True)
         detail_wrap.grid_rowconfigure(0, weight=1)
@@ -1733,6 +1750,14 @@ class FocusTreeLauncher(tk.Toplevel):
             child.destroy()
         tk.Label(self.detail_body, text="Select a country on the left.", bg=PALETTE.bg_panel,
                  fg=PALETTE.text_dim, font=font(11)).pack(anchor="w", pady=20)
+        HelpBox(
+            self.detail_body,
+            "Start here",
+            "Countries appear when they own at least one loaded state. If a tag is missing, check the owner field in the world map editor.",
+            bg=PALETTE.bg_panel,
+            wraplength=520,
+            compact=True,
+        ).pack(fill="x", pady=(0, 10))
 
     def _select_country(self, choice: CountryChoice):
         try:
@@ -2084,10 +2109,12 @@ class FocusTreeEditor(tk.Toplevel):
         left.pack(side="left", padx=10, pady=9)
         FancyButton(left, text="＋ NEW FOCUS", command=self._new_focus, bg="#26391f",
                     fg=PALETTE.accent_good_bright, hover_bg="#314b29", border_color=PALETTE.accent_good,
-                    height_px=34, font_size=9, min_width_px=136).pack(side="left", padx=(0, 8))
+                    height_px=34, font_size=9, min_width_px=136,
+                    tooltip="Add a new placeholder focus at the next open grid row.").pack(side="left", padx=(0, 8))
         FancyButton(left, text="WRITE / SAVE", command=self._save_tree, bg=PALETTE.bg_field,
                     fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright,
-                    height_px=34, font_size=9, min_width_px=132).pack(side="left", padx=(0, 8))
+                    height_px=34, font_size=9, min_width_px=132,
+                    tooltip="Write common/national_focus and localisation files into the mod folder.").pack(side="left", padx=(0, 8))
         FancyButton(left, text="VALIDATE", command=self._validate_show, bg=PALETTE.bg_field,
                     fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright,
                     height_px=34, font_size=9, min_width_px=110).pack(side="left", padx=(0, 8))
@@ -2118,6 +2145,14 @@ class FocusTreeEditor(tk.Toplevel):
         SectionHeader(header, "HOI4 national focus window", bg=PALETTE.bg_void).pack(side="left")
         tk.Label(header, text="drag focuses into the exact in-game slots · occupied slots cannot overlap", bg=PALETTE.bg_void,
                  fg=PALETTE.text_dim, font=font(8)).pack(side="left", padx=10)
+        HelpBox(
+            map_panel,
+            "HOI4 layout grid",
+            "Each focus snaps to a real HOI4 x/y slot. Occupied slots are blocked so focuses do not overlap or drift into unusable corners.",
+            bg=PALETTE.bg_void,
+            wraplength=720,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
 
         canvas_wrap = tk.Frame(map_panel, bg=PALETTE.border)
         canvas_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 8))
@@ -2138,6 +2173,7 @@ class FocusTreeEditor(tk.Toplevel):
         self.canvas.bind("<Control-MouseWheel>", self._on_zoom_wheel)
         self.canvas.bind("<Control-Button-4>", lambda e: self._set_zoom(self.canvas_zoom * 1.12))
         self.canvas.bind("<Control-Button-5>", lambda e: self._set_zoom(self.canvas_zoom * 0.88))
+        add_tooltip(self.canvas, "Click a focus to edit it. Drag a focus to snap it to a HOI4 grid slot. Ctrl+wheel zooms.")
 
         console_wrap = tk.Frame(map_panel, bg=PALETTE.border, height=54)
         console_wrap.pack(fill="x", padx=10, pady=(0, 10))
@@ -2149,6 +2185,14 @@ class FocusTreeEditor(tk.Toplevel):
         self.status_box.configure(state="disabled")
 
         SectionHeader(inspector, "Focus properties", bg=PALETTE.bg_panel).pack(fill="x", padx=10, pady=(10, 8))
+        HelpBox(
+            inspector,
+            "Inspector",
+            "The right panel controls the selected focus ID, title, text, slot position, icon, prerequisite, cost, unlock rules, and completion effects.",
+            bg=PALETTE.bg_panel,
+            wraplength=330,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
         wrap = tk.Frame(inspector, bg=PALETTE.border)
         wrap.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         wrap.grid_rowconfigure(0, weight=1)
@@ -2668,6 +2712,14 @@ class FocusTreeEditor(tk.Toplevel):
         self._clear_inspector()
         tk.Label(self.inspect_body, text="Click a focus to edit it.\nUse NEW FOCUS to create one.",
                  bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(10), justify="left").pack(anchor="nw", padx=8, pady=18)
+        HelpBox(
+            self.inspect_body,
+            "No focus selected",
+            "Create or click a focus first. Focus IDs must stay unique inside the tree and should use the country tag as a prefix.",
+            bg=PALETTE.bg_panel,
+            wraplength=320,
+            compact=True,
+        ).pack(fill="x", padx=8, pady=(0, 10))
 
     def _field(self, label: str, value: str, callback: Callable[[str], None], multiline: bool = False):
         row = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
@@ -2681,6 +2733,7 @@ class FocusTreeEditor(tk.Toplevel):
                            font=font(9), wrap="word")
             text.insert("1.0", value)
             text.pack(fill="x")
+            add_tooltip(text, f"Edit {label}. This text is written to focus localisation or generated script.")
             def changed(_e=None):
                 callback(text.get("1.0", "end-1c"))
             text.bind("<KeyRelease>", changed)
@@ -2688,6 +2741,7 @@ class FocusTreeEditor(tk.Toplevel):
         var = tk.StringVar(value=value)
         entry = dark_entry(row, textvariable=var)
         entry.pack(fill="x", ipady=3)
+        add_tooltip(entry, f"Edit {label}. Save writes this value into the generated focus tree.")
         var.trace_add("write", lambda *_: callback(var.get()))
         return entry
 
@@ -2753,6 +2807,7 @@ class FocusTreeEditor(tk.Toplevel):
         pre_var = tk.StringVar(value=node.prerequisite)
         pre_box = ttk.Combobox(pre_panel, textvariable=pre_var, values=prereq_values, style="StateForge.TCombobox")
         pre_box.pack(fill="x", pady=(3, 0))
+        add_tooltip(pre_box, "Pick the focus that must complete before this focus unlocks. Blank means no prerequisite.")
         pre_var.trace_add("write", lambda *_: self._update_node(node, "prerequisite", pre_var.get()))
 
         tk.Frame(self.inspect_body, bg=PALETTE.border, height=1).pack(fill="x", padx=8, pady=10)
@@ -2783,8 +2838,10 @@ class FocusTreeEditor(tk.Toplevel):
             combo = ttk.Combobox(row, textvariable=type_var, values=FOCUS_AVAILABLE_TYPES,
                                  style="StateForge.TCombobox", width=22)
             combo.pack(side="left", padx=(4, 4))
+            add_tooltip(combo, "Choose the unlock condition type for this focus.")
             val_entry = dark_entry(row, textvariable=value_var, width=14)
             val_entry.pack(side="left", fill="x", expand=True, ipady=2)
+            add_tooltip(val_entry, "Value for the selected unlock condition.")
             if self.start_date_values:
                 date_box = ttk.Combobox(row, values=self.start_date_values, style="StateForge.TCombobox",
                                         width=10, state="readonly")

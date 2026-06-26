@@ -12,7 +12,7 @@ import traceback
 import tkinter as tk
 from typing import Callable, Any
 
-from ui_theme import PALETTE, font, apply_window_chrome, bring_to_front, load_logo_photo
+from ui_theme import PALETTE, font, apply_window_chrome, bring_to_front, load_logo_photo, HelpBox
 
 
 # ── Palette ────────────────────────────────────────────────────────────────────
@@ -270,9 +270,14 @@ class LoadingScreen:
         # Hint text
         hint = (self.hint_text or
                 "StateForge shows live progress instead of appearing frozen.")
-        tk.Label(body, text=hint, bg=_PANEL_DARK, fg=_TEXT_DIM,
-                 font=("Segoe UI", 8), anchor="w", justify="left",
-                 wraplength=560).pack(anchor="w", fill="x")
+        HelpBox(
+            body,
+            "Operation note",
+            hint,
+            bg=_PANEL_DARK,
+            wraplength=540,
+            compact=True,
+        ).pack(anchor="w", fill="x")
 
         # Bottom row: cancel button (HOI4 style)
         bottom = tk.Frame(body, bg=_PANEL_DARK)

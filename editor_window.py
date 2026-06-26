@@ -59,7 +59,7 @@ from start_date_manager import load_start_date_choices
 from loading_screen import LoadingScreen
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front, log_exception,
-    style_stateforge_ttk, dark_entry, dark_listbox,
+    style_stateforge_ttk, dark_entry, dark_listbox, HelpBox, add_tooltip,
 )
 
 
@@ -140,36 +140,42 @@ class EditorWindow:
             button_strip, text="↻ REFRESH", command=self._refresh_all_with_loader,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=118,
+            tooltip="Reload all state summaries, country colors, and file tree entries from disk.",
         ).pack(side="left", padx=(0, 8))
 
         FancyButton(
             button_strip, text="＋ CREATE COUNTRY", command=self._open_country_creator,
             bg=PALETTE.btn_dark_green, fg=PALETTE.btn_dark_green_text, hover_bg=PALETTE.btn_dark_green_hover,
             border_color=PALETTE.btn_dark_green_border, height_px=34, font_size=9, min_width_px=168,
+            tooltip="Create a new country, starting states, politics, colors, and optional starter army.",
         ).pack(side="left", padx=(0, 8))
 
         FancyButton(
             button_strip, text="FOCUS TREE EDITOR", command=self._open_focus_tree_editor,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=172,
+            tooltip="Open the visual focus tree editor and country focus launcher.",
         ).pack(side="left", padx=(0, 8))
 
         FancyButton(
             button_strip, text="EVENT / DECISION EDITOR", command=self._open_event_decision_editor,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=210,
+            tooltip="Open the visual node editor for events, decisions, triggers, actions, and focus hooks.",
         ).pack(side="left", padx=(0, 8))
 
         FancyButton(
             button_strip, text="GOVERNMENT", command=self._open_government_editor_via_prompt,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=140,
+            tooltip="Edit ruling party, elections, and ideology popularity for a selected country.",
         ).pack(side="left", padx=(0, 8))
 
         FancyButton(
             button_strip, text="OOB EDITOR", command=self._open_oob_editor,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=128,
+            tooltip="Design division templates, spawn units, and write country OOB files.",
         ).pack(side="left", padx=(0, 8))
 
         FancyButton(
@@ -183,6 +189,7 @@ class EditorWindow:
                 button_strip, text="RESET VIEW", command=self._reset_map_view,
                 bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
                 border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=118,
+                tooltip="Reset the map zoom and pan back to the default view.",
             ).pack(side="left")
 
         self.unsaved_lbl = tk.Label(toolbar, text="", bg=PALETTE.bg_panel,
@@ -282,6 +289,14 @@ class EditorWindow:
         frame = tk.Frame(parent, bg=PALETTE.bg_panel)
 
         SectionHeader(frame, "Mod contents", bg=PALETTE.bg_panel).pack(fill="x", padx=10, pady=(10, 6))
+        HelpBox(
+            frame,
+            "File tree",
+            "This shows the mod folder on disk. State files under history/states can be selected here or by clicking the map.",
+            bg=PALETTE.bg_panel,
+            wraplength=230,
+            compact=True,
+        ).pack(fill="x", padx=8, pady=(0, 8))
 
         tree_wrap = tk.Frame(frame, bg=PALETTE.border)
         tree_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -296,6 +311,7 @@ class EditorWindow:
         tree_scroll.grid(row=0, column=1, sticky="ns", padx=(0, 1), pady=1)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.configure(cursor="hand2")
+        add_tooltip(self.tree, "Select a state file to load its editable owner, manpower, cores, claims, and resources.")
 
         return frame
 
@@ -403,6 +419,14 @@ class EditorWindow:
         label = "World map — traced from provinces.bmp" if self.use_real_map \
             else "Map — terrain/land overview (simplified)"
         SectionHeader(header_row, label, bg=PALETTE.bg_void).pack(side="left")
+        HelpBox(
+            frame,
+            "Map editing",
+            "Left-click selects a state. Drag pans the map. Mouse wheel zooms on the real map. Saving writes a mod override for the selected state only.",
+            bg=PALETTE.bg_void,
+            wraplength=650,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 6))
 
         self.scan_error_lbl = tk.Label(
             frame, text="", bg=PALETTE.bg_void, fg=PALETTE.accent_danger_bright,
@@ -447,6 +471,7 @@ class EditorWindow:
         self.map_canvas.bind("<B1-Motion>", self._on_map_drag)
         self.map_canvas.bind("<ButtonRelease-1>", self._on_map_release)
         self.map_canvas.bind("<ButtonRelease-3>", self._on_map_right_click)
+        add_tooltip(self.map_canvas, "Click a state to edit it. Drag to pan. Use right-click for map actions when available.")
 
         if self.use_real_map:
             # Smooth scroll-wheel zoom, centered on the cursor position so
@@ -925,6 +950,14 @@ class EditorWindow:
         frame = tk.Frame(parent, bg=PALETTE.bg_panel)
 
         SectionHeader(frame, "State details", bg=PALETTE.bg_panel).pack(fill="x", padx=10, pady=(10, 8))
+        HelpBox(
+            frame,
+            "State details",
+            "Owner, cores, claims, manpower, and category are staged here first. Use Save Changes to write them into the mod folder.",
+            bg=PALETTE.bg_panel,
+            wraplength=320,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
 
         scroll_wrap = tk.Frame(frame, bg=PALETTE.border)
         scroll_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -979,6 +1012,14 @@ class EditorWindow:
             text="Click a state on the map\nor select a file on the left\nto view its details.",
             justify="left"
         ).pack(anchor="nw", pady=20)
+        HelpBox(
+            self.info_body,
+            "Tip",
+            "The editor never edits vanilla state files directly. If a vanilla state is saved, StateForge creates a mod override copy first.",
+            bg=PALETTE.bg_panel,
+            wraplength=300,
+            compact=True,
+        ).pack(fill="x", padx=8, pady=(0, 10))
 
     def _render_info_for_state(self):
         self._clear_info_body()
@@ -994,6 +1035,14 @@ class EditorWindow:
 
         tk.Label(self.info_body, text=f"State ID: {parsed.state_id}", bg=PALETTE.bg_panel,
                  fg=PALETTE.text_secondary, font=font(9), anchor="w").pack(fill="x", pady=(0, 10))
+        HelpBox(
+            self.info_body,
+            "Editing this state",
+            "Type the new values, then save. Owner tags should be valid HOI4 tags like FRA, PRE, UKR, or N01.",
+            bg=PALETTE.bg_panel,
+            wraplength=300,
+            compact=True,
+        ).pack(fill="x", pady=(0, 10))
 
         is_override = bool(summary and summary.is_override)
         source_text = "● MOD OVERRIDE (already duplicated)" if is_override \
@@ -1030,6 +1079,7 @@ class EditorWindow:
             self.info_body, text="SAVE CHANGES", command=self._save_current_state,
             bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
             border_color=PALETTE.accent_good, height_px=42,
+            tooltip="Write the selected state changes into the mod folder.",
         ).pack(fill="x", pady=(0, 8))
 
         if is_override:
@@ -1037,6 +1087,7 @@ class EditorWindow:
                 self.info_body, text="REVERT TO GAME DEFAULT", command=self._revert_current_state,
                 bg="#4a2119", fg=PALETTE.accent_danger_bright, hover_bg="#5d2a1f",
                 border_color=PALETTE.accent_danger, height_px=36, font_size=9,
+                tooltip="Delete the mod override for this state and fall back to the vanilla game file.",
             ).pack(fill="x")
 
     def _add_field_row(self, label_text: str, value: str, on_commit):
@@ -1049,6 +1100,7 @@ class EditorWindow:
         var = tk.StringVar(value=value)
         entry = dark_entry(row, textvariable=var)
         entry.pack(side="left", fill="x", expand=True, padx=(6, 0), ipady=3)
+        add_tooltip(entry, f"Edit {label_text}. This value is staged until Save Changes is pressed.")
 
         # CRITICAL: commit on every keystroke via a StringVar trace, NOT
         # just on <Return>/<FocusOut>. FancyButton (used for SAVE CHANGES)
@@ -1101,6 +1153,7 @@ class EditorWindow:
         tag_var = tk.StringVar()
         entry = dark_entry(edit_row, textvariable=tag_var, width=6)
         entry.pack(side="left", fill="x", expand=True, ipady=3)
+        add_tooltip(entry, f"Type a country tag to add to {title.lower()}.")
 
         def add_tag():
             tag = tag_var.get().strip().upper()

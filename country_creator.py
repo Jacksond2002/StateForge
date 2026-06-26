@@ -35,7 +35,7 @@ from mod_guard import guard_path
 from government_editor import IDEOLOGY_GROUPS, write_government_state
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
-    log_exception, style_stateforge_ttk, dark_entry, dark_listbox,
+    log_exception, style_stateforge_ttk, dark_entry, dark_listbox, HelpBox, add_tooltip,
 )
 
 
@@ -654,6 +654,14 @@ class CountryCreatorDialog:
         outer.pack(fill="both", expand=True)
 
         SectionHeader(outer, "Create new country", bg=PALETTE.bg_void).pack(fill="x", pady=(0, 10))
+        HelpBox(
+            outer,
+            "Country creation",
+            "This writes a country tag, country file, character, history file, localisation, optional OOB, and selected state overrides into the mod folder only.",
+            bg=PALETTE.bg_void,
+            wraplength=760,
+            compact=True,
+        ).pack(fill="x", pady=(0, 12))
 
         scroll_wrap = tk.Frame(outer, bg=PALETTE.border)
         scroll_wrap.pack(fill="both", expand=True, pady=(0, 10))
@@ -683,21 +691,27 @@ class CountryCreatorDialog:
         form.grid_columnconfigure(3, weight=1)
 
         self._label(form, "Country Name", 0, 0)
-        self._entry(form, self.country_name_var, 0, 1)
+        name_entry = self._entry(form, self.country_name_var, 0, 1)
+        add_tooltip(name_entry, "Displayed country name used for localisation and suggested file names.")
         self._label(form, "Tag", 0, 2)
-        self._entry(form, self.tag_var, 0, 3, width=8)
+        tag_entry = self._entry(form, self.tag_var, 0, 3, width=8)
+        add_tooltip(tag_entry, "Use a unique HOI4 tag such as PRE, UKR, or N01.")
 
         self._label(form, "Character Name", 1, 0)
-        self._entry(form, self.leader_name_var, 1, 1)
+        leader_entry = self._entry(form, self.leader_name_var, 1, 1)
+        add_tooltip(leader_entry, "Leader name written into the generated character file.")
         self._label(form, "Color", 1, 2)
         color_row = tk.Frame(form, bg=PALETTE.bg_void)
         color_row.grid(row=1, column=3, sticky="ew", padx=(6, 0), pady=5)
         color_row.grid_columnconfigure(0, weight=1)
-        dark_entry(color_row, textvariable=self.color_var).grid(row=0, column=0, sticky="ew", ipady=4)
+        color_entry = dark_entry(color_row, textvariable=self.color_var)
+        color_entry.grid(row=0, column=0, sticky="ew", ipady=4)
+        add_tooltip(color_entry, "Map color in hex format, written to common/countries.")
         FancyButton(color_row, text="PICK", command=self._pick_color, height_px=30,
                     font_size=8, bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary,
                     hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright,
-                    min_width_px=72).grid(row=0, column=1, padx=(6, 0))
+                    min_width_px=72,
+                    tooltip="Open the color picker for the country map color.").grid(row=0, column=1, padx=(6, 0))
 
         stats = tk.Frame(body, bg=PALETTE.bg_panel, padx=12, pady=10)
         stats.pack(fill="x", pady=(14, 10))
@@ -747,11 +761,13 @@ class CountryCreatorDialog:
         selector_panel = tk.Frame(body, bg=PALETTE.bg_panel, padx=12, pady=10)
         selector_panel.pack(fill="x", pady=(0, 10))
         SectionHeader(selector_panel, "Starting province/state selector", bg=PALETTE.bg_panel).pack(fill="x", pady=(0, 6))
-        tk.Label(
+        HelpBox(
             selector_panel,
-            text="HOI4 ownership is written through state files, so selecting a province here assigns the whole containing state. The first selected state becomes the capital and army spawn state.",
-            bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8), anchor="w", justify="left",
-            wraplength=780,
+            "State ownership",
+            "HOI4 ownership is written through state files, so selecting a province here assigns the whole containing state. The first selected state becomes the capital and army spawn state.",
+            bg=PALETTE.bg_panel,
+            wraplength=760,
+            compact=True,
         ).pack(fill="x", pady=(0, 8))
         self._checkbutton(
             selector_panel,
@@ -764,6 +780,7 @@ class CountryCreatorDialog:
         search_row.grid_columnconfigure(0, weight=1)
         self.state_combo = ttk.Combobox(search_row, textvariable=self.state_search_var, values=[], state="normal", style="StateForge.TCombobox")
         self.state_combo.grid(row=0, column=0, sticky="ew", ipady=3)
+        add_tooltip(self.state_combo, "Search/select loaded states to assign as starting territory.")
         self.state_combo.bind("<KeyRelease>", self._on_state_search_key)
         self.state_combo.bind("<<ComboboxSelected>>", lambda _e: self._add_selected_state())
         FancyButton(search_row, text="ADD STATE", command=self._add_selected_state, height_px=32,
@@ -803,7 +820,8 @@ class CountryCreatorDialog:
         button_row.grid_columnconfigure(1, weight=1)
         FancyButton(button_row, text="CREATE COUNTRY", command=self._create_country,
                     bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
-                    border_color=PALETTE.accent_good, height_px=42, min_width_px=190).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+                    border_color=PALETTE.accent_good, height_px=42, min_width_px=190,
+                    tooltip="Validate inputs and write the new country files into the mod folder.").grid(row=0, column=0, sticky="ew", padx=(0, 6))
         FancyButton(button_row, text="CANCEL", command=self.window.destroy,
                     bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
                     border_color=PALETTE.border_bright, height_px=42, min_width_px=120).grid(row=0, column=1, sticky="ew", padx=(6, 0))
@@ -836,7 +854,9 @@ class CountryCreatorDialog:
                  font=font(9, "bold"), anchor="w").grid(row=row, column=col, sticky="w", pady=5, padx=(0, 4))
 
     def _entry(self, parent, var: tk.StringVar, row: int, col: int, width: int | None = None):
-        dark_entry(parent, textvariable=var, width=width).grid(row=row, column=col, sticky="ew", padx=(6, 12), pady=5, ipady=4)
+        entry = dark_entry(parent, textvariable=var, width=width)
+        entry.grid(row=row, column=col, sticky="ew", padx=(6, 12), pady=5, ipady=4)
+        return entry
 
     def _state_display(self, summary: StateSummary) -> str:
         name = summary.name.replace('"', "")

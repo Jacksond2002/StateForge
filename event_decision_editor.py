@@ -47,7 +47,7 @@ from mod_guard import guard_path
 from start_date_manager import load_start_date_choices
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
-    style_stateforge_ttk, dark_entry, dark_listbox, log_exception,
+    style_stateforge_ttk, dark_entry, dark_listbox, log_exception, HelpBox, add_tooltip,
 )
 from gfx_index import (
     scan_gfx_sprites,
@@ -1470,11 +1470,16 @@ def _effects_for_target(
     target_id: str,
     depth: int = 3,
     scope_tag: str | None = None,
+    visited: set[str] | None = None,
 ) -> list[str]:
     target = nodes_by_id.get(target_id)
     if not target:
         return []
     ind = "\t" * depth
+    visited = set(visited or set())
+    if target.uid in visited:
+        return [f"{ind}# StateForge skipped a repeated node link to avoid an infinite loop: {target.title}"]
+    visited.add(target.uid)
     current_scope = (scope_tag or doc.tag).strip().upper()
     if target.kind == "event":
         event_type = target.data.get("event_type", "country_event")
@@ -1486,7 +1491,14 @@ def _effects_for_target(
             [f"country_event = {{ id = {_event_id(doc, target)} days = 1 }}"],
         )
     if target.kind == "action":
-        return _build_action_effect(doc, target, depth, scope_tag=current_scope)
+        lines = _build_action_effect(doc, target, depth, scope_tag=current_scope)
+        for link in target.links:
+            if link.get("output", "next") in {"next", "complete", "success"}:
+                lines.extend(_effects_for_target(
+                    doc, nodes_by_id, link.get("target", ""), depth,
+                    scope_tag=current_scope, visited=visited.copy(),
+                ))
+        return lines
     if target.kind == "trigger":
         lines = [f"{ind}if = {{", f"{ind}\tlimit = {{"]
         lines.extend(_build_trigger_limit(doc, target, depth + 2))
@@ -1494,7 +1506,7 @@ def _effects_for_target(
         for link in target.links:
             lines.extend(_effects_for_target(
                 doc, nodes_by_id, link.get("target", ""), depth + 1,
-                scope_tag=current_scope,
+                scope_tag=current_scope, visited=visited.copy(),
             ))
         lines.append(f"{ind}}}")
         return lines
@@ -1705,8 +1717,17 @@ def build_decisions_text(doc: ChainDocument) -> str:
                 doc, nodes_by_id, target, depth=3,
                 scope_tag=doc.tag,
             ))
+        lines.append("\t\t}")
+        cancel_effects = [l.get("target", "") for l in node.links if l.get("output") == "cancel"]
+        if cancel_effects:
+            lines.append("\t\tcancel_effect = {")
+            for target in cancel_effects:
+                lines.extend(_effects_for_target(
+                    doc, nodes_by_id, target, depth=3,
+                    scope_tag=doc.tag,
+                ))
+            lines.append("\t\t}")
         lines.extend([
-            "\t\t}",
             "\t\tai_will_do = {",
             f"\t\t\tfactor = {ai_factor}",
             "\t\t}",
@@ -1986,6 +2007,14 @@ class EventDecisionLauncher(tk.Toplevel):
                  font=font(20, "bold")).pack(anchor="w")
         tk.Label(top, text="Build focus → event → option → trigger/action chains without writing raw HOI4 code.",
                  bg=PALETTE.bg_void, fg=PALETTE.text_secondary, font=font(10)).pack(anchor="w", pady=(4, 0))
+        HelpBox(
+            top,
+            "Chain workflow",
+            "Pick a country, then build nodes left-to-right: focus hooks or decisions start the chain, events present options, triggers gate conditions, and actions write effects.",
+            bg=PALETTE.bg_void,
+            wraplength=760,
+            compact=True,
+        ).pack(fill="x", pady=(10, 0))
 
         body = tk.Frame(self, bg=PALETTE.bg_void, padx=24)
         body.pack(fill="both", expand=True)
@@ -1995,6 +2024,7 @@ class EventDecisionLauncher(tk.Toplevel):
         self.search_var = tk.StringVar()
         ent = dark_entry(row, textvariable=self.search_var)
         ent.pack(side="left", fill="x", expand=True, padx=(10, 0), ipady=3)
+        add_tooltip(ent, "Filter the country list by tag or display name.")
         self.search_var.trace_add("write", lambda *_: self._populate())
 
         wrap = tk.Frame(body, bg=PALETTE.border)
@@ -2248,17 +2278,23 @@ class EventDecisionEditor(tk.Toplevel):
         left = tk.Frame(toolbar, bg=PALETTE.bg_panel)
         left.pack(side="left", padx=10, pady=10)
         FancyButton(left, text="＋ EVENT", command=self._add_event, bg="#26391f", fg=PALETTE.accent_good_bright,
-                    hover_bg="#314b29", border_color=PALETTE.accent_good, height_px=36, font_size=9, min_width_px=105).pack(side="left", padx=(0, 7))
+                    hover_bg="#314b29", border_color=PALETTE.accent_good, height_px=36, font_size=9, min_width_px=105,
+                    tooltip="Add a country or news event node with options and picture settings.").pack(side="left", padx=(0, 7))
         FancyButton(left, text="＋ ACTION", command=self._add_action, bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary,
-                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=105).pack(side="left", padx=(0, 7))
+                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=105,
+                    tooltip="Add an effect node such as war, peace, land transfer, flags, manpower, or custom script.").pack(side="left", padx=(0, 7))
         FancyButton(left, text="＋ TRIGGER", command=self._add_trigger, bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary,
-                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=115).pack(side="left", padx=(0, 7))
+                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=115,
+                    tooltip="Add a condition node. Linked actions fire only when the trigger passes.").pack(side="left", padx=(0, 7))
         FancyButton(left, text="＋ DECISION", command=self._add_decision, bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary,
-                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=120).pack(side="left", padx=(0, 7))
+                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=120,
+                    tooltip="Add a decision with visible, available, complete, and cancel outputs.").pack(side="left", padx=(0, 7))
         FancyButton(left, text="＋ FOCUS HOOK", command=self._add_focus_hook, bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary,
-                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=145).pack(side="left", padx=(0, 7))
+                    hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=145,
+                    tooltip="Patch a focus completion reward so it fires this chain.").pack(side="left", padx=(0, 7))
         FancyButton(left, text="CONNECT", command=self._begin_connect, bg="#2f2618", fg=PALETTE.accent_warn,
-                    hover_bg="#4a3d24", border_color=PALETTE.accent_warn, height_px=36, font_size=9, min_width_px=105).pack(side="left", padx=(0, 7))
+                    hover_bg="#4a3d24", border_color=PALETTE.accent_warn, height_px=36, font_size=9, min_width_px=105,
+                    tooltip="Click a source node, choose an output, then click the target node.").pack(side="left", padx=(0, 7))
         FancyButton(left, text="WRITE / SAVE", command=self._save, bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary,
                     hover_bg=PALETTE.border_bright, border_color=PALETTE.border_bright, height_px=36, font_size=9, min_width_px=132).pack(side="left", padx=(0, 7))
         FancyButton(left, text="</> VIEW CODE", command=self._open_live_code, bg="#2f3022", fg=PALETTE.accent,
@@ -2284,6 +2320,14 @@ class EventDecisionEditor(tk.Toplevel):
         SectionHeader(header, "Scenario chain canvas", bg=PALETTE.bg_void).pack(side="left")
         tk.Label(header, text="drag nodes · connect outputs · write mod files", bg=PALETTE.bg_void,
                  fg=PALETTE.text_dim, font=font(8)).pack(side="left", padx=10)
+        HelpBox(
+            canvas_panel,
+            "Node canvas",
+            "Drag nodes to organize the chain. Event option wires use option_1, option_2, or option_3. Decision wires use visible, available, complete, or cancel. Action wires can chain with next.",
+            bg=PALETTE.bg_void,
+            wraplength=760,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
 
         wrap = tk.Frame(canvas_panel, bg=PALETTE.border)
         wrap.pack(fill="both", expand=True, padx=10, pady=(0, 8))
@@ -2300,6 +2344,7 @@ class EventDecisionEditor(tk.Toplevel):
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", lambda _e: setattr(self, "drag_node", None))
         self.canvas.bind("<Button-3>", self._on_right_click)
+        add_tooltip(self.canvas, "Click a node to edit it. Drag nodes to move them. Use CONNECT to wire outputs into target nodes.")
 
         console_wrap = tk.Frame(canvas_panel, bg=PALETTE.border, height=70)
         console_wrap.pack(fill="x", padx=10, pady=(0, 10))
@@ -2311,6 +2356,14 @@ class EventDecisionEditor(tk.Toplevel):
         self.status_box.configure(state="disabled")
 
         SectionHeader(inspector, "Node settings", bg=PALETTE.bg_panel).pack(fill="x", padx=10, pady=(10, 8))
+        HelpBox(
+            inspector,
+            "Node settings",
+            "Select a node to edit its fields. The links panel at the bottom shows every outgoing wire and lets you clear bad connections.",
+            bg=PALETTE.bg_panel,
+            wraplength=350,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
         iw = tk.Frame(inspector, bg=PALETTE.border)
         iw.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         iw.grid_rowconfigure(0, weight=1)
@@ -2757,6 +2810,14 @@ class EventDecisionEditor(tk.Toplevel):
         self._clear_inspector()
         tk.Label(self.inspect_body, text="Click a node to edit it.\nUse the toolbar to add events, actions, triggers, decisions, and focus hooks.",
                  bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(10), justify="left").pack(anchor="nw", padx=8, pady=18)
+        HelpBox(
+            self.inspect_body,
+            "Start a chain",
+            "Typical chains start with a Focus Hook or Decision, then fire an Event, then route each event option into Triggers or Actions.",
+            bg=PALETTE.bg_panel,
+            wraplength=340,
+            compact=True,
+        ).pack(fill="x", padx=8, pady=(0, 10))
 
     def _field(self, label: str, value: str, callback: Callable[[str], None], multiline: bool = False):
         row = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
@@ -2770,11 +2831,13 @@ class EventDecisionEditor(tk.Toplevel):
                            font=font(9), wrap="word")
             text.insert("1.0", value)
             text.pack(fill="x")
+            add_tooltip(text, f"Edit {label}. Keep raw HOI4 code balanced if this field contains script.")
             text.bind("<KeyRelease>", lambda _e=None: callback(text.get("1.0", "end-1c")))
             return text
         var = tk.StringVar(value=value)
         ent = dark_entry(row, textvariable=var)
         ent.pack(fill="x", ipady=3)
+        add_tooltip(ent, f"Edit {label}. This value is saved into the chain document and generated HOI4 files.")
         var.trace_add("write", lambda *_: callback(var.get()))
         return ent
 
@@ -2786,6 +2849,7 @@ class EventDecisionEditor(tk.Toplevel):
         var = tk.StringVar(value=value)
         box = ttk.Combobox(row, textvariable=var, values=values, style="StateForge.TCombobox")
         box.pack(fill="x")
+        add_tooltip(box, f"Choose {label}. The selected option controls which fields and HOI4 script are generated.")
         var.trace_add("write", lambda *_: callback(var.get()))
         return box
 
@@ -2976,12 +3040,24 @@ class EventDecisionEditor(tk.Toplevel):
             self._field("Remove after days (optional)", node.data.get("days_remove", ""), lambda v: self._set_node_attr(node, "days_remove", v))
             self._combo("Fire only once", _yes_no(node.data.get("fire_only_once", "no"), "no"), YES_NO, lambda v: self._set_node_attr(node, "fire_only_once", _yes_no(v, "no")))
             self._field("AI will do factor", node.data.get("ai_factor", "0"), lambda v: self._set_node_attr(node, "ai_factor", v))
-            tk.Label(self.inspect_body, text="Connect 'visible' and 'available' to Trigger nodes. Connect 'complete' to stacked Actions, Events, or Trigger chains.",
-                     bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8), wraplength=390, justify="left").pack(anchor="w", padx=8, pady=6)
+            HelpBox(
+                self.inspect_body,
+                "Decision wires",
+                "Use visible -> Trigger to hide the decision, available -> Trigger to allow it, complete -> Action/Event/Trigger for the click effect, and cancel -> Action/Event/Trigger for cancellation cleanup.",
+                bg=PALETTE.bg_panel,
+                wraplength=340,
+                compact=True,
+            ).pack(fill="x", padx=8, pady=6)
         elif node.kind == "focus_hook":
             self._focus_picker(node)
-            tk.Label(self.inspect_body, text="When saved, StateForge creates a mod copy of the focus file if needed and adds a country_event call inside completion_reward.",
-                     bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8), wraplength=390, justify="left").pack(anchor="w", padx=8, pady=6)
+            HelpBox(
+                self.inspect_body,
+                "Focus hook",
+                "When saved, StateForge creates a mod copy of the focus file if needed and adds a country_event call inside completion_reward.",
+                bg=PALETTE.bg_panel,
+                wraplength=340,
+                compact=True,
+            ).pack(fill="x", padx=8, pady=6)
         self._links_panel(node)
         FancyButton(self.inspect_body, text="DELETE NODE", command=self._delete_selected, bg="#4a2119",
                     fg=PALETTE.accent_danger_bright, hover_bg="#5d2a1f", border_color=PALETTE.accent_danger,
@@ -3138,8 +3214,14 @@ class EventDecisionEditor(tk.Toplevel):
         # Contextual help
         help_text = CONNECTION_HELP.get(t)
         if help_text:
-            tk.Label(self.inspect_body, text=f"ℹ {help_text}", bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
-                     font=font(8), wraplength=390, justify="left").pack(fill="x", padx=8, pady=(4, 0))
+            HelpBox(
+                self.inspect_body,
+                "Action help",
+                help_text,
+                bg=PALETTE.bg_panel,
+                wraplength=340,
+                compact=True,
+            ).pack(fill="x", padx=8, pady=(4, 0))
         # Additional effects (raw HOI4 effect slots)
         if t != "custom_effect_text":
             tk.Frame(self.inspect_body, bg=PALETTE.border, height=1).pack(fill="x", padx=8, pady=(10, 4))
@@ -3317,8 +3399,14 @@ class EventDecisionEditor(tk.Toplevel):
         # Show contextual help for the chosen trigger type
         help_text = CONNECTION_HELP.get(t)
         if help_text:
-            tk.Label(self.inspect_body, text=f"ℹ {help_text}", bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
-                     font=font(8), wraplength=390, justify="left").pack(fill="x", padx=8, pady=(4, 0))
+            HelpBox(
+                self.inspect_body,
+                "Trigger help",
+                help_text,
+                bg=PALETTE.bg_panel,
+                wraplength=340,
+                compact=True,
+            ).pack(fill="x", padx=8, pady=(4, 0))
 
     def _links_panel(self, node: ChainNode):
         panel = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel_alt, padx=8, pady=8)
@@ -3328,9 +3416,9 @@ class EventDecisionEditor(tk.Toplevel):
         # Connection guide per node type
         guides = {
             "event":      "Each option connects to an Action, Trigger, or Event node.",
-            "action":     "Actions are fire-and-forget — connect to chain more actions.",
+            "action":     "Actions can connect with output next to stack more actions in order.",
             "trigger":    "Connect to Action/Event nodes to fire when the condition passes.",
-            "decision":   "'visible'/'available' → Trigger, 'complete' → stacked Actions/Events/Triggers.",
+            "decision":   "Use visible and available for triggers, complete for the click effect, and cancel for cleanup.",
             "focus_hook": "Connect to an Event node — fires when the hooked focus completes.",
         }
         guide = guides.get(node.kind, "")

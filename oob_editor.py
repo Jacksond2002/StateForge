@@ -41,7 +41,7 @@ import dialogs
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader,
     apply_window_chrome, bring_to_front, style_stateforge_ttk,
-    dark_entry, log_exception,
+    dark_entry, log_exception, HelpBox, add_tooltip,
 )
 
 # ── folder paths ──────────────────────────────────────────────────────────────
@@ -1098,6 +1098,14 @@ class OOBLauncher(tk.Toplevel):
                  fg=PALETTE.text_primary, font=font(20, "bold")).pack(anchor="w")
         tk.Label(top, text="Design division templates · deploy units · set manpower & stockpiles",
                  bg=PALETTE.bg_void, fg=PALETTE.text_secondary, font=font(10)).pack(anchor="w", pady=(2, 0))
+        HelpBox(
+            top,
+            "OOB workflow",
+            "Pick a country, then design templates, deploy starting units, set manpower, and add starting stockpiles. Saves write history/units and patch the country history file.",
+            bg=PALETTE.bg_void,
+            wraplength=760,
+            compact=True,
+        ).pack(fill="x", pady=(10, 0))
 
         body = tk.Frame(self, bg=PALETTE.bg_void, padx=24)
         body.pack(fill="both", expand=True)
@@ -1109,6 +1117,7 @@ class OOBLauncher(tk.Toplevel):
         self._search_var = tk.StringVar()
         ent = dark_entry(row, textvariable=self._search_var)
         ent.pack(side="left", fill="x", expand=True, padx=(10, 0), ipady=3)
+        add_tooltip(ent, "Filter countries by tag.")
         self._search_var.trace_add("write", lambda *_: self._populate())
 
         wrap = tk.Frame(body, bg=PALETTE.border)
@@ -1170,7 +1179,8 @@ class OOBLauncher(tk.Toplevel):
             FancyButton(row, text="OPEN OOB EDITOR", command=lambda t=tag, n=is_new, h=has_oob: self._open(t, n, h),
                         bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
                         border_color=PALETTE.border_bright, height_px=36, font_size=9,
-                        min_width_px=170).pack(side="right")
+                        min_width_px=170,
+                        tooltip=f"Open templates, deployed units, manpower, and stockpiles for {tag}.").pack(side="right")
 
         if shown == 0:
             tk.Label(self._inner, text="No matching countries found. Make sure states have valid owners.",
@@ -1273,15 +1283,18 @@ class OOBEditor(tk.Toplevel):
         left.pack(side="left", padx=10, pady=8)
         FancyButton(left, text="＋ NEW TEMPLATE", command=self._new_template,
                     bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
-                    border_color=PALETTE.accent_good, height_px=38, font_size=9, min_width_px=155
+                    border_color=PALETTE.accent_good, height_px=38, font_size=9, min_width_px=155,
+                    tooltip="Add a blank division template to the OOB document."
                     ).pack(side="left", padx=(0, 7))
         FancyButton(left, text="GENERATE DEFAULT OOB", command=self._gen_default,
                     bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
-                    border_color=PALETTE.border_bright, height_px=38, font_size=9, min_width_px=200
+                    border_color=PALETTE.border_bright, height_px=38, font_size=9, min_width_px=200,
+                    tooltip="Replace the current document with StateForge's default starter OOB."
                     ).pack(side="left", padx=(0, 7))
         FancyButton(left, text="WRITE / SAVE", command=self._save,
                     bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
-                    border_color=PALETTE.border_bright, height_px=38, font_size=9, min_width_px=138
+                    border_color=PALETTE.border_bright, height_px=38, font_size=9, min_width_px=138,
+                    tooltip="Validate and write OOB files into the mod folder."
                     ).pack(side="left", padx=(0, 7))
 
         right = tk.Frame(tb, bg=PALETTE.bg_panel)
@@ -1315,9 +1328,14 @@ class OOBEditor(tk.Toplevel):
     def _build_template_panel(self, parent: tk.Frame):
         SectionHeader(parent, "Division Templates", bg=PALETTE.bg_panel
                       ).pack(fill="x", padx=10, pady=(10, 6))
-        tk.Label(parent, text="Click a template to edit it in the designer.",
-                 bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8),
-                 wraplength=220, justify="left").pack(fill="x", padx=10, pady=(0, 6))
+        HelpBox(
+            parent,
+            "Templates",
+            "Click a template to edit its battalions and support companies. Deployed units reference these template names.",
+            bg=PALETTE.bg_panel,
+            wraplength=220,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 6))
 
         wrap = tk.Frame(parent, bg=PALETTE.border)
         wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -1327,6 +1345,7 @@ class OOBEditor(tk.Toplevel):
                                     exportselection=False)
         self._tpl_list.pack(fill="both", expand=True, padx=1, pady=1)
         self._tpl_list.bind("<<ListboxSelect>>", self._on_tpl_select)
+        add_tooltip(self._tpl_list, "Select a template to edit it in the center designer.")
         self._refresh_tpl_list()
 
         btn_row = tk.Frame(parent, bg=PALETTE.bg_panel)
@@ -1369,8 +1388,14 @@ class OOBEditor(tk.Toplevel):
     def _build_designer_panel(self, parent: tk.Frame):
         SectionHeader(parent, "Division Designer", bg=PALETTE.bg_void
                       ).pack(fill="x", padx=10, pady=(10, 4))
-        tk.Label(parent, text="Click any slot to change its battalion or support type.",
-                 bg=PALETTE.bg_void, fg=PALETTE.text_dim, font=font(8)).pack(anchor="w", padx=10)
+        HelpBox(
+            parent,
+            "Designer grid",
+            "Click any slot to change its battalion or support type. The grid writes HOI4 division_template regiments and support companies.",
+            bg=PALETTE.bg_void,
+            wraplength=500,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
 
         # Template name bar
         name_row = tk.Frame(parent, bg=PALETTE.bg_void, padx=10)
@@ -1380,6 +1405,7 @@ class OOBEditor(tk.Toplevel):
         self._tpl_name_var = tk.StringVar()
         name_ent = dark_entry(name_row, textvariable=self._tpl_name_var)
         name_ent.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
+        add_tooltip(name_ent, "Template name used by deployed divisions. Keep it unique inside this country's OOB.")
         self._tpl_name_var.trace_add("write", self._on_name_change)
 
         # Grid
@@ -1473,6 +1499,14 @@ class OOBEditor(tk.Toplevel):
         # ── Deploy Section ─────────────────────────────────────────────
         SectionHeader(p, "Deploy Divisions", bg=PALETTE.bg_panel
                       ).pack(fill="x", padx=10, pady=(10, 4))
+        HelpBox(
+            p,
+            "Deployment",
+            "Choose a template, choose an owned spawn state, set count/experience/equipment, then add divisions to the starting OOB.",
+            bg=PALETTE.bg_panel,
+            wraplength=560,
+            compact=True,
+        ).pack(fill="x", padx=10, pady=(0, 8))
 
         def lbl(text):
             tk.Label(p, text=text, bg=PALETTE.bg_panel, fg=PALETTE.text_secondary,
@@ -1490,6 +1524,7 @@ class OOBEditor(tk.Toplevel):
             p, textvariable=self._deploy_tpl_var, values=tpl_names,
             style="StateForge.TCombobox")
         self._deploy_tpl_combo.pack(fill="x", padx=12)
+        add_tooltip(self._deploy_tpl_combo, "Template these new starting divisions will use.")
 
         # State chooser
         lbl("SPAWN STATE  (first province in state)")
@@ -1507,12 +1542,15 @@ class OOBEditor(tk.Toplevel):
             p, textvariable=self._deploy_state_var, values=state_labels,
             style="StateForge.TCombobox")
         self._deploy_state_combo.pack(fill="x", padx=12)
+        add_tooltip(self._deploy_state_combo, "Owned state where divisions will spawn at game start.")
 
         # Name prefix
         lbl("DIVISION NAME PREFIX")
         self._deploy_name_var = tk.StringVar(
             value=self._selected_tpl.name if self._selected_tpl else "Infantry Division")
-        dark_entry(p, textvariable=self._deploy_name_var).pack(fill="x", padx=12, ipady=3)
+        name_entry = dark_entry(p, textvariable=self._deploy_name_var)
+        name_entry.pack(fill="x", padx=12, ipady=3)
+        add_tooltip(name_entry, "Prefix used to name units as 1. PREFIX, 2. PREFIX, and so on.")
         tk.Label(p, text="Named '1. PREFIX', '2. PREFIX', etc.",
                  bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(7), anchor="w"
                  ).pack(fill="x", padx=12)
@@ -1531,13 +1569,16 @@ class OOBEditor(tk.Toplevel):
                      font=font(7, "bold"), anchor="w").pack(fill="x")
             var = tk.StringVar(value=default)
             setattr(self, var_attr, var)
-            dark_entry(col, textvariable=var).pack(fill="x", ipady=3)
+            num_entry = dark_entry(col, textvariable=var)
+            num_entry.pack(fill="x", ipady=3)
+            add_tooltip(num_entry, f"{lbl_text}: {hint}.")
             tk.Label(col, text=hint, bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
                      font=font(6), anchor="w").pack(fill="x")
 
         FancyButton(p, text="＋  ADD DIVISIONS", command=self._add_divisions,
                     bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
-                    border_color=PALETTE.accent_good, height_px=40, font_size=10, min_width_px=200
+                    border_color=PALETTE.accent_good, height_px=40, font_size=10, min_width_px=200,
+                    tooltip="Append this deployment batch to the OOB document."
                     ).pack(fill="x", padx=12, pady=(10, 0))
 
         # ── Division Deployment Chart ──────────────────────────────────
@@ -1553,7 +1594,8 @@ class OOBEditor(tk.Toplevel):
 
         FancyButton(p, text="CLEAR ALL UNITS", command=self._clear_all_units,
                     bg="#4a2119", fg=PALETTE.accent_danger_bright, hover_bg="#5d2a1f",
-                    border_color=PALETTE.accent_danger, height_px=28, font_size=8, min_width_px=150
+                    border_color=PALETTE.accent_danger, height_px=28, font_size=8, min_width_px=150,
+                    tooltip="Remove every deployed starting unit from this OOB document."
                     ).pack(anchor="w", padx=12, pady=(8, 0))
 
         # ── Country Setup ──────────────────────────────────────────────
@@ -1570,8 +1612,9 @@ class OOBEditor(tk.Toplevel):
         mp_row.pack(fill="x", pady=(2, 0))
         self._manpower_var = tk.StringVar(value=str(self.doc.manpower))
         self._manpower_var.trace_add("write", lambda *_: self._sync_manpower())
-        dark_entry(mp_row, textvariable=self._manpower_var).pack(
-            side="left", fill="x", expand=True, ipady=4)
+        mp_entry = dark_entry(mp_row, textvariable=self._manpower_var)
+        mp_entry.pack(side="left", fill="x", expand=True, ipady=4)
+        add_tooltip(mp_entry, "Starting manpower in raw men, not thousands.")
         for btn_lbl, delta in [("-50k", -50_000), ("+50k", 50_000)]:
             FancyButton(mp_row, text=btn_lbl,
                         command=lambda d=delta: self._adjust_manpower(d),
@@ -1596,7 +1639,8 @@ class OOBEditor(tk.Toplevel):
         self._refresh_stockpile_list()
         FancyButton(p, text="＋ ADD STOCKPILE ENTRY", command=self._add_stockpile,
                     bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
-                    border_color=PALETTE.border_bright, height_px=32, font_size=8, min_width_px=190
+                    border_color=PALETTE.border_bright, height_px=32, font_size=8, min_width_px=190,
+                    tooltip="Add equipment to this country's starting stockpile."
                     ).pack(anchor="w", padx=12, pady=(8, 20))
         self.after_idle(self._on_dp_body_configure)
 

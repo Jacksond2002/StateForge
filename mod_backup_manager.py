@@ -26,7 +26,7 @@ from pathlib import Path
 from loading_screen import LoadingScreen
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
-    style_stateforge_ttk, log_exception,
+    style_stateforge_ttk, log_exception, HelpBox, add_tooltip,
 )
 
 SNAPSHOT_DIR_NAME = ".stateforge_snapshots"
@@ -148,6 +148,14 @@ class ModBackupManager(tk.Toplevel):
                  font=font(20, "bold")).pack(anchor="w")
         tk.Label(top, text=str(self.mod_root), bg=PALETTE.bg_void, fg=PALETTE.text_secondary,
                  font=font(9), wraplength=780, justify="left").pack(anchor="w", pady=(4, 0))
+        HelpBox(
+            top,
+            "Snapshot backups",
+            "Snapshots are zip copies of the mod folder, stored in .stateforge_snapshots. Restore replaces current mod files with the selected snapshot.",
+            bg=PALETTE.bg_void,
+            wraplength=740,
+            compact=True,
+        ).pack(fill="x", pady=(10, 0))
 
         body = tk.PanedWindow(self, orient="horizontal", sashwidth=4, bg=PALETTE.border, bd=0)
         body.pack(fill="both", expand=True, padx=18, pady=(0, 18))
@@ -168,20 +176,25 @@ class ModBackupManager(tk.Toplevel):
         self.listbox.configure(yscrollcommand=scroll.set)
         self.listbox.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
         scroll.grid(row=0, column=1, sticky="ns", padx=(0, 1), pady=1)
+        add_tooltip(self.listbox, "Select a snapshot before restoring. Newest snapshots normally appear at the top.")
 
         SectionHeader(right, "Actions", bg=PALETTE.bg_void).pack(fill="x", padx=10, pady=(10, 10))
         FancyButton(right, text="CREATE BACKUP SNAPSHOT", command=self._create_snapshot,
                     bg="#26391f", fg=PALETTE.accent_good_bright, hover_bg="#314b29",
-                    border_color=PALETTE.accent_good, height_px=46, font_size=10).pack(fill="x", padx=10, pady=(0, 10))
+                    border_color=PALETTE.accent_good, height_px=46, font_size=10,
+                    tooltip="Create a timestamped zip backup of the current mod folder.").pack(fill="x", padx=10, pady=(0, 10))
         FancyButton(right, text="RESTORE SELECTED SNAPSHOT", command=self._restore_selected,
                     bg="#4a2119", fg=PALETTE.accent_danger_bright, hover_bg="#5d2a1f",
-                    border_color=PALETTE.accent_danger, height_px=46, font_size=10).pack(fill="x", padx=10, pady=(0, 10))
+                    border_color=PALETTE.accent_danger, height_px=46, font_size=10,
+                    tooltip="Replace the current mod files with the selected snapshot.").pack(fill="x", padx=10, pady=(0, 10))
         FancyButton(right, text="OPEN MOD DIRECTORY", command=lambda: self._open_dir(self.mod_root),
                     bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
-                    border_color=PALETTE.border_bright, height_px=40, font_size=9).pack(fill="x", padx=10, pady=(0, 10))
+                    border_color=PALETTE.border_bright, height_px=40, font_size=9,
+                    tooltip="Open the selected mod folder in the file manager.").pack(fill="x", padx=10, pady=(0, 10))
         FancyButton(right, text="OPEN BACKUP FOLDER", command=lambda: self._open_dir(snapshot_dir(self.mod_root)),
                     bg=PALETTE.bg_panel_alt, fg=PALETTE.text_primary, hover_bg=PALETTE.border_bright,
-                    border_color=PALETTE.border_bright, height_px=40, font_size=9).pack(fill="x", padx=10, pady=(0, 10))
+                    border_color=PALETTE.border_bright, height_px=40, font_size=9,
+                    tooltip="Open .stateforge_snapshots for manual inspection or sharing.").pack(fill="x", padx=10, pady=(0, 10))
         self.info = tk.Label(right, text="Restore replaces the current mod folder contents with the selected snapshot. Snapshot files are kept.",
                              bg=PALETTE.bg_void, fg=PALETTE.text_dim, font=font(9), wraplength=360, justify="left")
         self.info.pack(fill="x", padx=10, pady=(12, 0))

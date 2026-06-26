@@ -241,6 +241,7 @@ class FancyButton(tk.Frame):
         bold: bool = True,
         border_color=None,
         min_width_px: int | None = None,
+        tooltip: str | None = None,
         **kwargs,
     ):
         self._bg = bg or PALETTE.bg_panel_alt
@@ -281,6 +282,8 @@ class FancyButton(tk.Frame):
             widget.bind("<Enter>", self._on_enter)
             widget.bind("<Leave>", self._on_leave)
             widget.bind("<Button-1>", self._on_click)
+        if tooltip:
+            add_tooltip(self, tooltip)
 
     def _on_enter(self, _event=None):
         if self._enabled:
@@ -332,6 +335,256 @@ class SectionHeader(tk.Frame):
             font=font(9, "bold"),
         )
         lbl.pack(side="left", anchor="w", pady=2)
+
+
+class ToolTip:
+    """Small hover note used for controls that need quick explanation."""
+
+    def __init__(
+        self,
+        widget: tk.Misc,
+        text: str,
+        *,
+        delay_ms: int = 450,
+        wraplength: int = 360,
+    ):
+        self.widget = widget
+        self.text = text
+        self.delay_ms = delay_ms
+        self.wraplength = wraplength
+        self._after_id = None
+        self._tip: tk.Toplevel | None = None
+        self._bind_recursive(widget)
+
+    def _bind_recursive(self, widget: tk.Misc):
+        try:
+            widget.bind("<Enter>", self._schedule, add="+")
+            widget.bind("<Leave>", self._hide, add="+")
+            widget.bind("<ButtonPress>", self._hide, add="+")
+            for child in widget.winfo_children():
+                self._bind_recursive(child)
+        except tk.TclError:
+            pass
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        try:
+            self._after_id = self.widget.after(self.delay_ms, self._show)
+        except tk.TclError:
+            self._after_id = None
+
+    def _cancel(self):
+        if self._after_id:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+        self._after_id = None
+
+    def _show(self):
+        self._after_id = None
+        if self._tip is not None:
+            return
+        try:
+            x = self.widget.winfo_pointerx() + 16
+            y = self.widget.winfo_pointery() + 14
+        except tk.TclError:
+            return
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        tip.wm_geometry(f"+{x}+{y}")
+        tip.configure(bg=PALETTE.border)
+        try:
+            tip.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        inner = tk.Frame(tip, bg=PALETTE.bg_panel, padx=9, pady=7)
+        inner.pack(padx=1, pady=1)
+        tk.Label(
+            inner,
+            text=self.text,
+            bg=PALETTE.bg_panel,
+            fg=PALETTE.text_primary,
+            justify="left",
+            wraplength=self.wraplength,
+            font=font(8),
+        ).pack()
+        self._tip = tip
+
+    def _hide(self, _event=None):
+        self._cancel()
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+
+
+def add_tooltip(
+    widget: tk.Misc,
+    text: str,
+    *,
+    delay_ms: int = 450,
+    wraplength: int = 360,
+) -> ToolTip:
+    """Attach a hover tooltip and keep it alive on the widget."""
+    tips = getattr(widget, "_stateforge_tooltips", None)
+    if tips is None:
+        tips = []
+        setattr(widget, "_stateforge_tooltips", tips)
+    tip = ToolTip(widget, text, delay_ms=delay_ms, wraplength=wraplength)
+    tips.append(tip)
+    return tip
+
+
+class HelpBox(tk.Frame):
+    """Dismissible in-window guidance box with the StateForge rugged skin."""
+
+    def __init__(
+        self,
+        parent,
+        title: str,
+        text: str,
+        *,
+        bg: str | None = None,
+        wraplength: int = 520,
+        compact: bool = False,
+        **kwargs,
+    ):
+        outer_bg = bg or PALETTE.bg_panel
+        super().__init__(parent, bg=outer_bg, **kwargs)
+        self._border = tk.Frame(self, bg=PALETTE.border, padx=1, pady=1)
+        self._border.pack(fill="x", expand=True)
+        pad_x = 8 if compact else 10
+        pad_y = 5 if compact else 7
+        inner = tk.Frame(self._border, bg=PALETTE.bg_panel_alt, padx=pad_x, pady=pad_y)
+        inner.pack(fill="x", expand=True)
+        top = tk.Frame(inner, bg=PALETTE.bg_panel_alt)
+        top.pack(fill="x")
+        tk.Label(
+            top,
+            text=f"? {title.upper()}",
+            bg=PALETTE.bg_panel_alt,
+            fg=PALETTE.accent,
+            font=font(8, "bold"),
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+        close = tk.Label(
+            top,
+            text="x",
+            bg=PALETTE.bg_panel_alt,
+            fg=PALETTE.text_dim,
+            font=font(8, "bold"),
+            cursor="hand2",
+            padx=4,
+        )
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda _e: self.destroy())
+        add_tooltip(close, "Hide this helper.")
+        tk.Label(
+            inner,
+            text=text,
+            bg=PALETTE.bg_panel_alt,
+            fg=PALETTE.text_secondary,
+            font=font(8),
+            justify="left",
+            anchor="w",
+            wraplength=wraplength,
+        ).pack(fill="x", pady=(3, 0))
+
+
+_BUTTON_HINTS = {
+    "refresh": "Reloads the current data from the game and mod folders.",
+    "create country": "Opens the country creator. Files are written to the mod folder only.",
+    "focus tree": "Opens the visual focus tree editor for country focus files.",
+    "event / decision": "Opens the visual event, decision, trigger, and action chain editor.",
+    "government": "Opens politics and ideology settings for a selected country.",
+    "oob": "Opens the order of battle editor for templates, units, and stockpiles.",
+    "reset view": "Returns the map camera or canvas zoom to the default view.",
+    "select hoi4": "Pick the root Hearts of Iron IV install folder that contains hoi4.exe.",
+    "select mod": "Pick the mod folder StateForge should edit and write into.",
+    "create new mod": "Creates a new HOI4 mod folder structure in the selected location.",
+    "scaffold": "Adds missing required mod folders without deleting your existing files.",
+    "backup": "Creates a safety snapshot of the mod before editing.",
+    "patch": "Checks generated files and applies StateForge patch fixes when available.",
+    "initiate": "Opens the main editor after setup, validation, and backup checks pass.",
+    "save": "Writes the current editor changes into the mod folder.",
+    "write": "Writes the current editor changes into the mod folder.",
+    "validate": "Runs StateForge validation and shows problems before HOI4 sees them.",
+    "view code": "Shows the generated HOI4 script so you can inspect the exact output.",
+    "connect": "Starts wire mode. Click a source node, choose an output, then click the target node.",
+    "delete": "Removes the selected item from this editor document.",
+    "import": "Copies and converts an image into the mod using the format this screen expects.",
+    "render": "Opens a preview of how this content should appear in-game.",
+    "cancel": "Closes this window without applying the current action.",
+}
+
+
+def _tooltip_text_for_button(text: str) -> str:
+    clean = " ".join(str(text).replace("\n", " ").split())
+    lower = clean.lower()
+    for key, hint in _BUTTON_HINTS.items():
+        if key in lower:
+            return hint
+    return f"Runs the {clean} command."
+
+
+def _widget_auto_help(widget: tk.Misc) -> str | None:
+    try:
+        cls = widget.winfo_class()
+    except tk.TclError:
+        return None
+    if cls in {"Entry", "TEntry"}:
+        return "Type the value StateForge should write. Pressing Save/Write commits it into the mod files."
+    if cls in {"Text"}:
+        return "Edit multi-line text here. Keep HOI4 script syntax balanced when entering raw code."
+    if cls in {"Listbox", "Treeview"}:
+        return "Select an item to inspect or edit it. Double-click may open the selected item on some screens."
+    if cls in {"TCombobox"}:
+        return "Choose from scanned values or the safest known options for this field."
+    if cls == "Canvas":
+        return "Drag, select, or preview content here depending on the current editor screen."
+    text = ""
+    try:
+        text = str(widget.cget("text"))
+    except tk.TclError:
+        pass
+    if text and cls in {"Label", "Button"}:
+        lower = text.lower()
+        if any(key in lower for key in _BUTTON_HINTS):
+            return _tooltip_text_for_button(text)
+    return None
+
+
+def install_auto_help(root: tk.Misc, *, passes: int = 5, delay_ms: int = 350):
+    """Automatically attach helper tooltips to standard widgets in a window."""
+
+    def scan(widget: tk.Misc):
+        try:
+            has_manual_tip = bool(getattr(widget, "_stateforge_tooltips", None))
+            if not getattr(widget, "_stateforge_auto_tip", False) and not has_manual_tip:
+                text = _widget_auto_help(widget)
+                if text:
+                    add_tooltip(widget, text)
+                    setattr(widget, "_stateforge_auto_tip", True)
+            for child in widget.winfo_children():
+                scan(child)
+        except tk.TclError:
+            return
+
+    def run(remaining: int):
+        scan(root)
+        if remaining > 1:
+            try:
+                root.after(delay_ms, lambda: run(remaining - 1))
+            except tk.TclError:
+                pass
+
+    try:
+        root.after(delay_ms, lambda: run(passes))
+    except tk.TclError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +697,7 @@ def apply_window_chrome(window: tk.Misc, title: str):
     """Shared background setup for any top-level window in the app."""
     window.configure(bg=PALETTE.bg_void)
     window.title(title)
+    install_auto_help(window)
     if _CACHED_ICON_PATH:
         try:
             window.iconbitmap(_CACHED_ICON_PATH)
@@ -458,6 +712,7 @@ def bring_to_front(window: tk.Misc):
     happened at all.
     """
     window.deiconify()
+    install_auto_help(window, passes=3, delay_ms=250)
     window.lift()
     window.attributes("-topmost", True)
     window.after(150, lambda: window.attributes("-topmost", False))
