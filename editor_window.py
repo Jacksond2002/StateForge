@@ -54,6 +54,7 @@ from focus_tree_editor import open_focus_tree_launcher
 from event_decision_editor import open_event_decision_launcher
 from government_editor import open_government_editor
 from oob_editor import open_oob_editor
+from menu_editor import open_menu_editor
 from loading_screen import LoadingScreen
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front, log_exception,
@@ -165,6 +166,12 @@ class EditorWindow:
             button_strip, text="OOB EDITOR", command=self._open_oob_editor,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
             border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=128,
+        ).pack(side="left", padx=(0, 8))
+
+        FancyButton(
+            button_strip, text="MENU EDITOR", command=self._open_menu_editor,
+            bg=PALETTE.btn_green, fg=PALETTE.btn_green_text, hover_bg=PALETTE.btn_green_hover,
+            border_color=PALETTE.btn_green_border, height_px=34, font_size=9, min_width_px=132,
         ).pack(side="left", padx=(0, 8))
 
         if self.use_real_map:
@@ -327,6 +334,11 @@ class EditorWindow:
         """Open the Order of Battle editor for designing and deploying division templates."""
         self._editor_status("Opening OOB editor. Design division templates and deploy units for any country.")
         open_oob_editor(self.window, self.game_folder, self.mod_folder, self.summaries)
+
+    def _open_menu_editor(self):
+        """Open the frontend menu, loading screen, and bookmark editor."""
+        self._editor_status("Opening menu editor. Upload frontend art and configure the HOI4 country selection bookmark.")
+        open_menu_editor(self.window, self.game_folder, self.mod_folder, self.summaries)
 
     # -- center: map panel (real geography OR simplified grid fallback) -----------
 
