@@ -69,6 +69,8 @@ from loading_screen import LoadingScreen
 from patch_checker import run_patch_check
 from mod_backup_manager import create_snapshot, list_snapshots, snapshot_dir, open_folder_in_file_manager
 from mod_guard import register_game_root, register_mod_root
+from updater import open_update_dialog
+from version import APP_VERSION
 import dialogs
 
 APP_NAME = "StateForge"
@@ -241,7 +243,7 @@ class _PathBox(tk.Frame):
 class StateForgeApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        apply_window_chrome(self.root, f"{APP_NAME} — SETUP")
+        apply_window_chrome(self.root, f"{APP_NAME} {APP_VERSION} — SETUP")
         style_stateforge_ttk(self.root)
         self.root.configure(cursor="left_ptr", bg=_VOID)
         self.root.geometry("1280x760")
@@ -594,6 +596,14 @@ class StateForgeApp:
         tk.Label(title_row, text="Configure your mod environment before entering the editor.",
                  bg=_PARCH, fg=_TEXT_DARK, font=("Segoe UI", 9)).pack(
                  side="left", pady=(4, 0))
+        FancyButton(title_row, text="⬇  CHECK FOR UPDATES",
+                    command=self._check_for_updates,
+                    bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
+                    hover_bg=PALETTE.btn_olive_hover,
+                    border_color=PALETTE.btn_olive_border,
+                    height_px=32, font_size=8, min_width_px=190).pack(side="right", padx=(8, 0))
+        tk.Label(title_row, text=f"v{APP_VERSION}", bg=_PARCH, fg=_TEXT_DIM,
+                 font=font(8, "bold")).pack(side="right", padx=(0, 8))
 
         # ── Step 01: Game folder ──────────────────────────────────
         self._game_card = _StepCard(f, "01", "Hearts of Iron IV – Game Folder")
@@ -763,6 +773,18 @@ class StateForgeApp:
             dialogs.show_info(self.root, "Already Complete",
                                "This mod folder already has everything StateForge needs.")
         self._revalidate()
+
+    def _check_for_updates(self):
+        try:
+            open_update_dialog(self.root)
+        except Exception as exc:
+            log_exception("Opening updater", exc)
+            dialogs.show_error(
+                self.root,
+                "Updater Failed",
+                f"{type(exc).__name__}: {exc}",
+                detail=f"Full details logged to:\n{ERROR_LOG_FILE.name}",
+            )
 
     # ── mod backup gate ────────────────────────────────────────────────────
 
