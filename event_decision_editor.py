@@ -44,6 +44,7 @@ from clausewitz_text import (
     HOI4_INVALID_EFFECTS, HOI4_PLACEHOLDER_VALUES, validate_date,
 )
 from mod_guard import guard_path
+from start_date_manager import load_start_date_choices
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
     style_stateforge_ttk, dark_entry, dark_listbox, log_exception,
@@ -2229,6 +2230,7 @@ class EventDecisionEditor(tk.Toplevel):
         self.node_items: dict[int, str] = {}
         self.pending_connect: ChainNode | None = None
         self.drag_node: ChainNode | None = None
+        self.start_date_values = [choice.history_date for choice in load_start_date_choices(game_root, mod_root)]
         self.dirty = False
         apply_window_chrome(self, f"STATEFORGE EVENT CHAIN // {choice.tag}")
         style_stateforge_ttk(self)
@@ -2787,6 +2789,20 @@ class EventDecisionEditor(tk.Toplevel):
         var.trace_add("write", lambda *_: callback(var.get()))
         return box
 
+    def _start_date_preset(self, label: str, callback: Callable[[str], None]):
+        if not self.start_date_values:
+            return None
+        row = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
+        row.pack(fill="x", padx=8, pady=(0, 5))
+        tk.Label(row, text=label.upper(), bg=PALETTE.bg_panel, fg=PALETTE.text_dim,
+                 font=font(7, "bold"), anchor="w").pack(fill="x", pady=(0, 2))
+        var = tk.StringVar(value="")
+        box = ttk.Combobox(row, textvariable=var, values=self.start_date_values,
+                           style="StateForge.TCombobox", state="readonly")
+        box.pack(fill="x")
+        box.bind("<<ComboboxSelected>>", lambda _e=None: callback(var.get()))
+        return box
+
     def _focus_picker(self, node: ChainNode):
         """Typeable country-only focus selector for Focus Hook nodes.
 
@@ -2922,6 +2938,7 @@ class EventDecisionEditor(tk.Toplevel):
             self._combo("Trigger mode", node.data.get("trigger_mode", "manual"), EVENT_TRIGGER_MODES, lambda v: self._set_node_attr(node, "trigger_mode", v if v in EVENT_TRIGGER_MODES else "manual"))
             if node.data.get("trigger_mode", "manual") == "date":
                 self._field("Trigger after date (YYYY.M.D)", node.data.get("trigger_date", "1939.1.1"), lambda v: self._set_node_attr(node, "trigger_date", v))
+                self._start_date_preset("Use project start date", lambda v, n=node: self._set_node_attr(n, "trigger_date", v))
                 self._field("Mean time to happen days", node.data.get("mean_time_days", "1"), lambda v: self._set_node_attr(node, "mean_time_days", v))
                 self._combo("Fire only once", _yes_no(node.data.get("fire_only_once", "yes"), "yes"), YES_NO, lambda v: self._set_node_attr(node, "fire_only_once", _yes_no(v, "yes")))
             pic_row = tk.Frame(self.inspect_body, bg=PALETTE.bg_panel)
@@ -3267,6 +3284,7 @@ class EventDecisionEditor(tk.Toplevel):
             self._field("Global flag", node.data.get("flag", f"{self.doc.tag}_global_chain_flag"), lambda v: self._set_node_attr(node, "flag", v))
         elif t == "date_after":
             self._field("Date (YYYY.M.D)", node.data.get("date", "1939.1.1"), lambda v: self._set_node_attr(node, "date", v))
+            self._start_date_preset("Use project start date", lambda v, n=node: self._set_node_attr(n, "date", v))
         elif t == "has_war":
             self._combo("Country", node.data.get("country", self.doc.tag), self._known_tags(), lambda v: self._set_node_attr(node, "country", v.upper()))
         elif t == "has_government":

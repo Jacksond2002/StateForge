@@ -55,6 +55,7 @@ from event_decision_editor import open_event_decision_launcher
 from government_editor import open_government_editor
 from oob_editor import open_oob_editor
 from menu_editor import open_menu_editor
+from start_date_manager import load_start_date_choices
 from loading_screen import LoadingScreen
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front, log_exception,
@@ -101,6 +102,9 @@ class EditorWindow:
         self.current_parsed: ParsedState | None = None
         self.dirty = False
         self.scan_error: str | None = None
+        self.start_date_choices = load_start_date_choices(Path(game_folder), Path(mod_folder))
+        self.active_start_date = self.start_date_choices[0].history_date if self.start_date_choices else "1936.1.1"
+        self.start_date_var = tk.StringVar()
 
         # Real-map render state
         self.map_zoom = 1.0
@@ -185,6 +189,22 @@ class EditorWindow:
                                      fg=PALETTE.accent_warn, font=font(9, "bold"))
         self.unsaved_lbl.pack(side="right", padx=14)
 
+        date_frame = tk.Frame(toolbar, bg=PALETTE.bg_panel)
+        date_frame.pack(side="right", padx=(8, 6), pady=6)
+        tk.Label(date_frame, text="ACTIVE START DATE", bg=PALETTE.bg_panel,
+                 fg=PALETTE.text_dim, font=font(7, "bold")).pack(anchor="e")
+        self.start_date_box = ttk.Combobox(
+            date_frame,
+            textvariable=self.start_date_var,
+            values=self._start_date_labels(),
+            style="StateForge.TCombobox",
+            width=30,
+            state="readonly",
+        )
+        self.start_date_box.pack(anchor="e")
+        self.start_date_box.bind("<<ComboboxSelected>>", self._on_start_date_changed)
+        self._sync_start_date_label()
+
         mode_frame = tk.Frame(toolbar, bg=PALETTE.bg_panel)
         mode_frame.pack(side="right", padx=(8, 4))
         map_mode_text = "REAL MAP" if self.use_real_map else "SIMPLIFIED GRID"
@@ -222,6 +242,39 @@ class EditorWindow:
         self.editor_console.pack(fill="both", expand=True, padx=1, pady=1)
         self.editor_console.configure(state="disabled")
         self._editor_status("Ready. Select a state, create a country, or edit cores/claims.")
+
+    def _start_date_labels(self) -> list[str]:
+        return [choice.label for choice in self.start_date_choices]
+
+    def _sync_start_date_label(self):
+        for choice in self.start_date_choices:
+            if choice.history_date == self.active_start_date:
+                self.start_date_var.set(choice.label)
+                return
+        self.start_date_var.set(self.active_start_date)
+
+    def _on_start_date_changed(self, _event=None):
+        label = self.start_date_var.get()
+        choice = next((c for c in self.start_date_choices if c.label == label), None)
+        if choice is None or choice.history_date == self.active_start_date:
+            return
+        if self.dirty:
+            proceed = messagebox.askyesno(
+                "Unsaved Changes",
+                "Changing start date reloads the map and discards unsaved edits. Continue?"
+            )
+            if not proceed:
+                self._sync_start_date_label()
+                return
+        self.active_start_date = choice.history_date
+        self.dirty = False
+        self.unsaved_lbl.config(text="")
+        self.current_parsed = None
+        self.selected_rel = None
+        self._editor_status(
+            f"Active start date set to {choice.history_date}. Map edits now read/write dated history blocks for this date."
+        )
+        self.refresh_all()
 
     # -- left: file tree --------------------------------------------------------
 
@@ -1209,7 +1262,7 @@ class EditorWindow:
         self.unsaved_lbl.config(text="")
 
         try:
-            self.current_parsed = self.mw.load_state(relative_path)
+            self.current_parsed = self.mw.load_state(relative_path, active_history_date=self.active_start_date)
         except Exception as exc:  # noqa: BLE001 -- never let a bad file kill the click
             log_exception(f"Loading state file: {relative_path}", exc)
             messagebox.showerror("Failed to Load State",
@@ -1230,6 +1283,11 @@ class EditorWindow:
         if self.current_parsed is None or self.selected_rel is None:
             return
         try:
+            if self.active_start_date and self.active_start_date != "1936.1.1":
+                self._editor_status(
+                    f"Saving state {self.current_parsed.state_id} into dated history block {self.active_start_date}. "
+                    "Earlier start dates remain unchanged unless HOI4 inheritance applies."
+                )
             written_path = self.mw.commit_state_edit(self.selected_rel, self.current_parsed)
         except Exception as exc:  # noqa: BLE001
             log_exception(f"Saving state file: {self.selected_rel}", exc)
@@ -1281,7 +1339,7 @@ class EditorWindow:
         def work(progress):
             progress("Scanning game and mod state files...", 0.15)
             try:
-                summaries = build_state_summaries(self.mw)
+                summaries = build_state_summaries(self.mw, active_history_date=self.active_start_date)
                 progress(f"Loaded {len(summaries)} states. Preparing map redraw...", 0.85)
                 return summaries, None
             except Exception as exc:  # noqa: BLE001
@@ -1318,7 +1376,7 @@ class EditorWindow:
         visible banner instead of crashing the whole editor window.
         """
         try:
-            self.summaries = build_state_summaries(self.mw)
+            self.summaries = build_state_summaries(self.mw, active_history_date=self.active_start_date)
             self.scan_error = None
         except Exception as exc:  # noqa: BLE001 -- this is the fix for "nothing happens"
             log_exception("Scanning state files", exc)

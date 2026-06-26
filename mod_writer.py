@@ -124,12 +124,16 @@ class ModWriter:
 
     # -- state file loading ----------------------------------------------------
 
-    def load_state(self, relative_path: str) -> ParsedState:
+    def load_state(self, relative_path: str, active_history_date: str | None = None) -> ParsedState:
         """Load whichever version of a state file is currently active
         (mod override if present, otherwise game baseline).
         """
         res = self.resolve(relative_path)
-        parsed = load_state_file(str(res.active_path), is_override=res.is_mod_override)
+        parsed = load_state_file(
+            str(res.active_path),
+            is_override=res.is_mod_override,
+            active_history_date=active_history_date,
+        )
         return parsed
 
     def commit_state_edit(self, relative_path: str, parsed: ParsedState) -> Path:

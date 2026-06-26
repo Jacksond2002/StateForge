@@ -41,6 +41,7 @@ from clausewitz_text import (
     HOI4_INVALID_EFFECTS, HOI4_PLACEHOLDER_VALUES, validate_date,
 )
 from mod_guard import guard_path
+from start_date_manager import load_start_date_choices
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
     style_stateforge_ttk, dark_entry, dark_listbox, log_exception, asset_path,
@@ -2049,6 +2050,7 @@ class FocusTreeEditor(tk.Toplevel):
         self.doc = document
         self.icons = icons if icons is not None else scan_focus_icons(game_root, mod_root)
         self.icon_paths = icon_paths or {}
+        self.start_date_values = [choice.history_date for choice in load_start_date_choices(game_root, mod_root)]
         self.icon_photo_cache: dict[tuple[str, int, int], object] = {}
         self.canvas_zoom = 1.0
         self.min_grid = -45
@@ -2783,6 +2785,11 @@ class FocusTreeEditor(tk.Toplevel):
             combo.pack(side="left", padx=(4, 4))
             val_entry = dark_entry(row, textvariable=value_var, width=14)
             val_entry.pack(side="left", fill="x", expand=True, ipady=2)
+            if self.start_date_values:
+                date_box = ttk.Combobox(row, values=self.start_date_values, style="StateForge.TCombobox",
+                                        width=10, state="readonly")
+                date_box.pack(side="left", padx=(4, 0))
+                date_box.bind("<<ComboboxSelected>>", lambda _e, box=date_box, vv=value_var: vv.set(box.get()))
 
             help_lbl = tk.Label(panel, text=FOCUS_AVAILABLE_HELP.get(condition.condition_type, ""),
                                 bg=PALETTE.bg_panel_alt, fg=PALETTE.text_dim,

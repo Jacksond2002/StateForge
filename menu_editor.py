@@ -14,6 +14,7 @@ startup.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import tkinter as tk
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from clausewitz_text import ensure_balanced, matching_brace_end, safe_backup_fil
 from country_info import load_country_info
 from map_data import StateSummary
 from mod_guard import guard_path
+from start_date_manager import normalize_history_date
 from ui_theme import (
     PALETTE, font, FancyButton, SectionHeader, apply_window_chrome, bring_to_front,
     style_stateforge_ttk, dark_entry, log_exception,
@@ -54,6 +56,8 @@ FRONTEND_GFX_REL = "interface/stateforge_frontend_backgrounds.gfx"
 FRONTEND_MAIN_BG_REL = "interface/frontendmainviewbg.gfx"
 FRONTEND_MAIN_BG_BASIC_REL = "interface/frontendmainviewbg_basic.gfx"
 LOADSCREEN_REL = "gfx/loadingscreens"
+MENU_SETTINGS_REL = "stateforge/menu_editor_settings.json"
+FRONTEND_SETUP_GUI_REL = "interface/frontendgamesetupview.gui"
 
 MAX_BOOKMARK_COUNTRIES = 32
 MAX_START_DATES = 12
@@ -68,6 +72,7 @@ PHOTO_RULES = [
     "StateForge center-crops to HOI4's 1920x1440 frontend aspect and writes DDS.",
     "Loading screens write both load_N.dds and load_N_small.dds inside the mod.",
     "Main menu writes a mod-only frontend background override and never edits the game folder.",
+    "Use VIEW buttons before replacing art; DDS/TGA files can take a moment to decode.",
 ]
 
 BOOKMARK_RULES = [
@@ -78,6 +83,8 @@ BOOKMARK_RULES = [
     "Default country must be one of the displayed countries.",
     "Bookmark date must be YYYY.M.D or YYYY.M.D.H.",
     "The 1939 hide option writes only a reversible mod override for blitzkrieg.txt.",
+    "Disabled StateForge start dates stay in the editor but are omitted from HOI4 output.",
+    "Template GUI exports copy and patch vanilla frontendgamesetupview.gui inside the mod only.",
     "The generated file must have balanced braces and no placeholder tags.",
     "Rearranging cards changes the order written to common/bookmarks/stateforge_bookmarks.txt.",
 ]
@@ -111,6 +118,43 @@ class BookmarkDocument:
     picture: str = "GFX_select_date_1936"
     default_country: str = ""
     countries: list[BookmarkCountry] = field(default_factory=list)
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class CountrySelectorTemplate:
+    template_id: str
+    label: str
+    description: str
+    window_size: tuple[int, int]
+    grid_origin: tuple[int, int]
+    card_size: tuple[int, int]
+    columns: int
+    max_rows: int
+
+
+COUNTRY_SELECTOR_TEMPLATES = {
+    "hoi4_full": CountrySelectorTemplate(
+        "hoi4_full", "HOI4 full selector", "Vanilla-size selector for large country lists.",
+        (1225, 717), (15, 41), (150, 282), 8, 1,
+    ),
+    "hero_3": CountrySelectorTemplate(
+        "hero_3", "Hero 3 countries", "Smaller selector with three large, bold cards.",
+        (760, 520), (86, 72), (180, 282), 3, 1,
+    ),
+    "balanced_4": CountrySelectorTemplate(
+        "balanced_4", "Balanced 4 countries", "Compact two-by-two selector.",
+        (760, 610), (190, 62), (180, 246), 2, 2,
+    ),
+    "bold_5": CountrySelectorTemplate(
+        "bold_5", "Bold 5 countries", "Featured first country with four supporting cards.",
+        (940, 640), (82, 60), (154, 246), 5, 1,
+    ),
+    "compact_grid": CountrySelectorTemplate(
+        "compact_grid", "Compact grid", "Dense grid for six or more selectable countries.",
+        (980, 610), (46, 58), (142, 214), 6, 2,
+    ),
+}
 
 
 def _read_text(path: Path) -> str:
@@ -125,6 +169,77 @@ def _write_text(path: Path, text: str, *, bom: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8-sig" if bom else "utf-8")
     return path
+
+
+def _load_menu_settings(mod_root: Path) -> dict[str, Any]:
+    text = _read_text(Path(mod_root) / MENU_SETTINGS_REL)
+    if not text.strip():
+        return {}
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _write_menu_settings(mod_root: Path, settings: dict[str, Any]) -> Path:
+    path = Path(mod_root) / MENU_SETTINGS_REL
+    return _write_text(path, json.dumps(settings, indent=2, sort_keys=True) + "\n")
+
+
+def _bookmark_to_settings(doc: "BookmarkDocument") -> dict[str, Any]:
+    return {
+        "title": doc.title,
+        "desc": doc.desc,
+        "date": doc.date,
+        "picture": doc.picture,
+        "default_country": doc.default_country,
+        "enabled": doc.enabled,
+        "countries": [
+            {
+                "tag": c.tag,
+                "name": c.name,
+                "ideology": c.ideology,
+                "history_key": c.history_key,
+                "version": c.version,
+            }
+            for c in doc.countries
+        ],
+    }
+
+
+def _bookmark_from_settings(data: dict[str, Any]) -> "BookmarkDocument | None":
+    if not isinstance(data, dict):
+        return None
+    date = str(data.get("date", "")).strip()
+    if not DATE_RE.fullmatch(date):
+        return None
+    countries = []
+    for raw in data.get("countries", []):
+        if not isinstance(raw, dict):
+            continue
+        try:
+            tag = _validate_tag(str(raw.get("tag", "")))
+        except MenuEditorError:
+            continue
+        countries.append(BookmarkCountry(
+            tag=tag,
+            name=str(raw.get("name", "")),
+            ideology=str(raw.get("ideology", "neutrality")),
+            history_key=str(raw.get("history_key", "")),
+            version=str(raw.get("version", "stateforge")),
+        ))
+    if not countries:
+        return None
+    return BookmarkDocument(
+        title=str(data.get("title", "StateForge Scenario")),
+        desc=str(data.get("desc", "Custom StateForge country selection.")),
+        date=date,
+        picture=str(data.get("picture", "GFX_select_date_1936")),
+        default_country=str(data.get("default_country", "")),
+        countries=countries[:MAX_BOOKMARK_COUNTRIES],
+        enabled=bool(data.get("enabled", True)),
+    )
 
 
 def _backup_if_exists(path: Path, mod_root: Path, label: str = "menu_editor") -> None:
@@ -446,7 +561,17 @@ def load_stateforge_bookmarks(game_root: Path, mod_root: Path, summaries: list[S
     path = mod_root / BOOKMARK_REL
     text = _read_text(path)
     fallback = default_bookmark_document(game_root, mod_root, summaries)
+    settings = _load_menu_settings(mod_root)
+    disabled_dates = set(settings.get("disabled_start_dates", []))
     if not text.strip():
+        drafts = []
+        for raw_doc in settings.get("start_date_drafts", []):
+            draft = _bookmark_from_settings(raw_doc)
+            if draft is not None:
+                drafts.append(draft)
+        if drafts:
+            return drafts[:MAX_START_DATES]
+        fallback.enabled = normalize_history_date(fallback.date) not in disabled_dates
         return [fallback]
     blocks = _find_blocks(text, "bookmark")
     if not blocks:
@@ -461,8 +586,20 @@ def load_stateforge_bookmarks(game_root: Path, mod_root: Path, summaries: list[S
         date_key = doc.date.strip()
         if date_key in seen_dates:
             continue
+        doc.enabled = normalize_history_date(doc.date) not in disabled_dates
         seen_dates.add(date_key)
         docs.append(doc)
+        if len(docs) >= MAX_START_DATES:
+            break
+    for raw_doc in settings.get("start_date_drafts", []):
+        draft = _bookmark_from_settings(raw_doc)
+        if draft is None:
+            continue
+        date_key = draft.date.strip()
+        if date_key in seen_dates:
+            continue
+        seen_dates.add(date_key)
+        docs.append(draft)
         if len(docs) >= MAX_START_DATES:
             break
     return docs or [fallback]
@@ -515,12 +652,13 @@ def validate_bookmark_document(doc: BookmarkDocument) -> list[str]:
 
 def validate_bookmark_documents(docs: list[BookmarkDocument]) -> list[str]:
     issues: list[str] = []
-    if not docs:
-        return ["Add at least one start date bookmark."]
+    enabled_docs = [doc for doc in docs if doc.enabled]
+    if not enabled_docs:
+        return ["Enable at least one start date bookmark before saving."]
     if len(docs) > MAX_START_DATES:
         issues.append(f"Too many start dates. Maximum is {MAX_START_DATES}.")
     seen_dates: dict[str, int] = {}
-    for idx, doc in enumerate(docs, start=1):
+    for idx, doc in enumerate(enabled_docs, start=1):
         prefix = f"Start date {idx}"
         for issue in validate_bookmark_document(doc):
             issues.append(f"{prefix}: {issue}")
@@ -543,6 +681,7 @@ def build_bookmark_text(doc: BookmarkDocument) -> str:
 
 
 def build_bookmarks_text(docs: list[BookmarkDocument]) -> str:
+    docs = [doc for doc in docs if doc.enabled]
     lines = [
         "# Generated by StateForge Menu Editor.",
         "# Strict rules: balanced braces, unique tags, valid dates, mod folder only.",
@@ -588,6 +727,7 @@ def build_bookmark_localisation_text(doc: BookmarkDocument) -> str:
 
 
 def build_bookmarks_localisation_text(docs: list[BookmarkDocument]) -> str:
+    docs = [doc for doc in docs if doc.enabled]
     lines = ["l_english:"]
     seen_country_keys: set[str] = set()
     for index, doc in enumerate(docs):
@@ -621,7 +761,13 @@ def write_bookmark_documents(docs: list[BookmarkDocument], mod_root: Path) -> li
     loc_path = Path(mod_root) / BOOKMARK_LOC_REL
     _backup_if_exists(path, Path(mod_root))
     _backup_if_exists(loc_path, Path(mod_root))
-    return [_write_text(path, text), _write_text(loc_path, loc, bom=True)]
+    settings = _load_menu_settings(Path(mod_root))
+    settings["disabled_start_dates"] = [
+        normalize_history_date(doc.date) for doc in docs if not doc.enabled
+    ]
+    settings["start_date_drafts"] = [_bookmark_to_settings(doc) for doc in docs]
+    settings_path = _write_menu_settings(Path(mod_root), settings)
+    return [_write_text(path, text), _write_text(loc_path, loc, bom=True), settings_path]
 
 
 def _blitzkrieg_hide_text() -> str:
@@ -662,19 +808,169 @@ def write_1939_visibility_override(mod_root: Path, *, hidden: bool) -> list[Path
     return [path]
 
 
+def _find_named_gui_block(text: str, block_type: str, name: str) -> tuple[int, int] | None:
+    pattern = re.compile(rf"\b{re.escape(block_type)}\s*=\s*\{{", re.IGNORECASE)
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if not match:
+            return None
+        open_brace = text.find("{", match.start())
+        close_brace = matching_brace_end(text, open_brace)
+        if close_brace == -1:
+            pos = match.end()
+            continue
+        block = text[open_brace + 1:close_brace]
+        if re.search(rf'\bname\s*=\s*"?{re.escape(name)}"?', block, re.IGNORECASE):
+            return match.start(), close_brace + 1
+        pos = close_brace + 1
+
+
+def _country_selector_gui_block(template: CountrySelectorTemplate) -> str:
+    width, height = template.window_size
+    grid_x, grid_y = template.grid_origin
+    card_w, _card_h = template.card_size
+    title_x = width // 2 - 170
+    back_x = -158 if width > 850 else -154
+    select_x = 10
+    return "\n".join([
+        "\tcontainerWindowType = {",
+        '\t\tname ="gamesetup_interesting_countries_window"',
+        f"\t\tsize = {{ width={width} height={height} }}",
+        "\t\tOrientation = center",
+        "\t\torigo = center",
+        "\t\tclipping = no",
+        "\t\tmoveable = yes",
+        "",
+        "\t\tinstantTextBoxType = {",
+        '\t\t\tname = "title"',
+        f"\t\t\tposition = {{ x = {title_x} y = 12 }}",
+        '\t\t\tfont = "hoi_24header"',
+        "\t\t\tborderSize = {x = 0 y = 0}",
+        '\t\t\ttext = "FE_SELECT_COUNTRY"',
+        "\t\t\tmaxWidth = 340",
+        "\t\t\tmaxHeight = 30",
+        "\t\t\tformat = centre",
+        "\t\t}",
+        "",
+        "\t\tbackground = {",
+        '\t\t\tname = "single_player_country_bg"',
+        '\t\t\tquadTextureSprite ="GFX_country_selection_bg"',
+        "\t\t}",
+        "",
+        "\t\tButtonType = {",
+        '\t\t\tname = "back_button"',
+        f"\t\t\tposition = {{ x = {back_x} y = -42 }}",
+        '\t\t\tquadTextureSprite ="GFX_button_148x34"',
+        '\t\t\tbuttonText = "BACK"',
+        '\t\t\tbuttonFont = "hoi_18mbs"',
+        '\t\t\tOrientation = "CENTER_DOWN"',
+        "\t\t\tclicksound = click_close",
+        "\t\t\toversound = ui_menu_over",
+        '\t\t\tshortcut = "ESCAPE"',
+        "\t\t}",
+        "",
+        "\t\tButtonType = {",
+        '\t\t\tname = "select_button"',
+        f"\t\t\tposition = {{ x = {select_x} y = -42 }}",
+        '\t\t\tquadTextureSprite ="GFX_button_148x34"',
+        '\t\t\tbuttonText = "FE_SELECT_COUNTRY"',
+        '\t\t\tbuttonFont = "hoi_18mbs"',
+        '\t\t\tOrientation = "CENTER_DOWN"',
+        "\t\t\tclicksound = click_default",
+        "\t\t\toversound = ui_menu_over",
+        '\t\t\tshortcut = "RETURN"',
+        "\t\t}",
+        "",
+        "\t\tcontainerWindowType = {",
+        '\t\t\tname ="countries"',
+        f"\t\t\tposition = {{ x = {grid_x} y = {grid_y} }}",
+        "\t\t\tsize = { width = 100% height = 100% }",
+        "",
+        "\t\t\tgridboxType = {",
+        '\t\t\t\tname ="countries_grid"',
+        "\t\t\t\tposition = { x = 0 y = 0 }",
+        "\t\t\t\tsize = { width = 100% height = 100% }",
+        f"\t\t\t\tslotsize = {{ width = {card_w} height = 0 }}",
+        "\t\t\t\tadd_horizontal = yes",
+        f"\t\t\t\tmax_slots_vertical = {template.max_rows}",
+        '\t\t\t\tformat = "UPPER_LEFT"',
+        "\t\t\t}",
+        "",
+        "\t\t}",
+        "",
+        "\t\tOverlappingElementsBoxType = {",
+        '\t\t\tname = "filters"',
+        "\t\t\tposition = { x = 22 y = 321 }",
+        f"\t\t\tsize = {{ x = {max(320, width - 44)} y = 32 }}",
+        "\t\t\tformat = center",
+        "\t\t\tspacing = 14.0",
+        "\t\t}",
+        "\t}",
+    ])
+
+
+def write_country_selector_template(game_root: Path, mod_root: Path, template_id: str) -> list[Path]:
+    template = COUNTRY_SELECTOR_TEMPLATES.get(template_id)
+    if template is None:
+        raise MenuEditorError(f"Unknown country selector template: {template_id}")
+    source = Path(game_root) / FRONTEND_SETUP_GUI_REL
+    text = _read_text(source)
+    if not text.strip():
+        raise MenuEditorError("Could not read vanilla interface/frontendgamesetupview.gui for safe template export.")
+    span = _find_named_gui_block(text, "containerWindowType", "gamesetup_interesting_countries_window")
+    if span is None:
+        raise MenuEditorError("Could not find gamesetup_interesting_countries_window in vanilla GUI.")
+    start, end = span
+    marker = f"# Generated by StateForge Menu Editor. Country selector template: {template.template_id}"
+    new_text = text[:start] + marker + "\n" + _country_selector_gui_block(template) + text[end:]
+    if not ensure_balanced(new_text):
+        raise MenuEditorError("Generated frontendgamesetupview.gui has mismatched braces.")
+    path = Path(mod_root) / FRONTEND_SETUP_GUI_REL
+    _backup_if_exists(path, Path(mod_root), label="menu_editor_gui")
+    settings = _load_menu_settings(Path(mod_root))
+    settings["country_selector_template"] = template.template_id
+    settings_path = _write_menu_settings(Path(mod_root), settings)
+    return [_write_text(path, new_text), settings_path]
+
+
+def revert_country_selector_template(mod_root: Path) -> list[Path]:
+    path = Path(mod_root) / FRONTEND_SETUP_GUI_REL
+    if not path.exists():
+        return []
+    text = _read_text(path)
+    if "Generated by StateForge Menu Editor. Country selector template:" not in text:
+        raise MenuEditorError(
+            "StateForge will not remove interface/frontendgamesetupview.gui because it was not generated by this tool."
+        )
+    _backup_if_exists(path, Path(mod_root), label="menu_editor_gui")
+    guard_path(path)
+    path.unlink()
+    settings = _load_menu_settings(Path(mod_root))
+    settings["country_selector_template"] = "hoi4_full"
+    settings_path = _write_menu_settings(Path(mod_root), settings)
+    return [path, settings_path]
+
+
 class MenuEditor(tk.Toplevel):
     def __init__(self, parent, game_folder: str, mod_folder: str, summaries: list[StateSummary]):
         super().__init__(parent)
         self.game_root = Path(game_folder)
         self.mod_root = Path(mod_folder)
         self.summaries = summaries
+        self.settings = _load_menu_settings(self.mod_root)
         self.bookmarks = load_stateforge_bookmarks(self.game_root, self.mod_root, summaries)
         self.active_bookmark_index = 0
         self.doc = self.bookmarks[self.active_bookmark_index]
+        self.selector_template_id = self.settings.get("country_selector_template", "hoi4_full")
+        if self.selector_template_id not in COUNTRY_SELECTOR_TEMPLATES:
+            self.selector_template_id = "hoi4_full"
+        self.preview_mode = "country"
         self.selected_index: int | None = 0 if self.doc.countries else None
         self.card_boxes: list[tuple[int, tuple[int, int, int, int]]] = []
         self.drag_index: int | None = None
         self._canvas_images: list[Any] = []
+        self._asset_images: list[Any] = []
         self._preview_image = None
 
         apply_window_chrome(self, "STATEFORGE MENU EDITOR")
@@ -685,6 +981,7 @@ class MenuEditor(tk.Toplevel):
         self._build_ui()
         self._refresh_start_date_list()
         self._refresh_country_list()
+        self._render_asset_preview("main")
         self._render_country_selection()
         bring_to_front(self)
 
@@ -731,6 +1028,24 @@ class MenuEditor(tk.Toplevel):
     def _build_asset_panel(self, parent):
         SectionHeader(parent, "Frontend photos", bg=PALETTE.bg_panel).pack(fill="x", padx=10, pady=(10, 0))
         self._rules_box(parent, "Strict photo upload rules", PHOTO_RULES)
+        asset_preview_wrap = tk.Frame(parent, bg=PALETTE.border)
+        asset_preview_wrap.pack(fill="x", padx=10, pady=(2, 6))
+        self.asset_preview = tk.Canvas(asset_preview_wrap, height=118, bg="#17160e", highlightthickness=0)
+        self.asset_preview.pack(fill="x", padx=1, pady=1)
+        self.asset_preview_label = tk.Label(parent, text="No asset preview loaded.", bg=PALETTE.bg_panel,
+                                            fg=PALETTE.text_dim, font=font(8), anchor="w")
+        self.asset_preview_label.pack(fill="x", padx=10, pady=(0, 4))
+        view_row = tk.Frame(parent, bg=PALETTE.bg_panel)
+        view_row.pack(fill="x", padx=10, pady=(0, 6))
+        FancyButton(view_row, text="VIEW CURRENT MAIN MENU", command=lambda: self._render_asset_preview("main"),
+                    bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
+                    hover_bg=PALETTE.btn_olive_hover, border_color=PALETTE.btn_olive_border,
+                    height_px=30, font_size=8, min_width_px=190).pack(side="left", fill="x", expand=True, padx=(0, 5))
+        FancyButton(view_row, text="VIEW LOADING SLOT", command=lambda: self._render_asset_preview("loading"),
+                    bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
+                    hover_bg=PALETTE.btn_olive_hover, border_color=PALETTE.btn_olive_border,
+                    height_px=30, font_size=8, min_width_px=160).pack(side="left", fill="x", expand=True)
+
         row = tk.Frame(parent, bg=PALETTE.bg_panel)
         row.pack(fill="x", padx=10, pady=(2, 6))
         FancyButton(row, text="UPLOAD MAIN MENU PHOTO", command=self._upload_main_menu_photo,
@@ -774,11 +1089,12 @@ class MenuEditor(tk.Toplevel):
         for text, cmd in [
             ("ADD DATE", self._add_start_date),
             ("DUPLICATE", self._duplicate_start_date),
+            ("ENABLE / DISABLE", self._toggle_current_start_date_enabled),
             ("REMOVE DATE", self._remove_start_date),
         ]:
             FancyButton(date_btns, text=text, command=cmd, bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
                         hover_bg=PALETTE.btn_olive_hover, border_color=PALETTE.btn_olive_border,
-                        height_px=28, font_size=7, min_width_px=96).pack(side="left", padx=(0, 5))
+                        height_px=28, font_size=7, min_width_px=92).pack(side="left", padx=(0, 5))
         self.hide_1939_button = FancyButton(
             dates_panel, text="HIDE VANILLA 1939 START DATE", command=self._toggle_1939_visibility,
             bg=PALETTE.btn_green, fg=PALETTE.btn_green_text,
@@ -798,6 +1114,35 @@ class MenuEditor(tk.Toplevel):
             ent = dark_entry(form, textvariable=var)
             ent.pack(fill="x", ipady=2)
             var.trace_add("write", lambda *_: self._sync_doc_from_form(redraw=False))
+
+        template_panel = tk.Frame(parent, bg=PALETTE.bg_panel, padx=10)
+        template_panel.pack(fill="x", pady=(8, 2))
+        tk.Label(template_panel, text="COUNTRY SELECTOR UI TEMPLATE", bg=PALETTE.bg_panel,
+                 fg=PALETTE.text_secondary, font=font(8, "bold")).pack(anchor="w")
+        self.template_var = tk.StringVar(value=COUNTRY_SELECTOR_TEMPLATES[self.selector_template_id].label)
+        self.template_box = ttk.Combobox(
+            template_panel,
+            textvariable=self.template_var,
+            values=[t.label for t in COUNTRY_SELECTOR_TEMPLATES.values()],
+            style="StateForge.TCombobox",
+            state="readonly",
+        )
+        self.template_box.pack(fill="x", pady=(3, 3))
+        self.template_box.bind("<<ComboboxSelected>>", self._on_template_selected)
+        self.template_help = tk.Label(template_panel, text=COUNTRY_SELECTOR_TEMPLATES[self.selector_template_id].description,
+                                      bg=PALETTE.bg_panel, fg=PALETTE.text_dim, font=font(8),
+                                      wraplength=360, justify="left", anchor="w")
+        self.template_help.pack(fill="x")
+        template_buttons = tk.Frame(template_panel, bg=PALETTE.bg_panel)
+        template_buttons.pack(fill="x", pady=(5, 0))
+        FancyButton(template_buttons, text="EXPORT TEMPLATE GUI", command=self._export_country_selector_template,
+                    bg=PALETTE.btn_green, fg=PALETTE.btn_green_text,
+                    hover_bg=PALETTE.btn_green_hover, border_color=PALETTE.btn_green_border,
+                    height_px=30, font_size=8, min_width_px=170).pack(side="left", fill="x", expand=True, padx=(0, 5))
+        FancyButton(template_buttons, text="REVERT TEMPLATE GUI", command=self._revert_country_selector_template,
+                    bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
+                    hover_bg=PALETTE.btn_olive_hover, border_color=PALETTE.btn_olive_border,
+                    height_px=30, font_size=8, min_width_px=170).pack(side="left", fill="x", expand=True)
 
         list_wrap = tk.Frame(parent, bg=PALETTE.border)
         list_wrap.pack(fill="both", expand=True, padx=10, pady=(8, 6))
@@ -836,11 +1181,19 @@ class MenuEditor(tk.Toplevel):
     def _build_preview_panel(self, parent):
         header = tk.Frame(parent, bg=PALETTE.bg_void)
         header.pack(fill="x", padx=8, pady=(8, 6))
-        SectionHeader(header, "Rendered HOI4 country selection", bg=PALETTE.bg_void).pack(side="left")
-        FancyButton(header, text="RENDER COUNTRY SELECTION", command=self._render_country_selection,
+        SectionHeader(header, "Rendered HOI4 frontend preview", bg=PALETTE.bg_void).pack(side="left")
+        FancyButton(header, text="RENDER COUNTRY SELECTOR", command=self._render_country_selection,
                     bg=PALETTE.btn_green, fg=PALETTE.btn_green_text,
                     hover_bg=PALETTE.btn_green_hover, border_color=PALETTE.btn_green_border,
                     height_px=34, font_size=8, min_width_px=220).pack(side="right")
+        FancyButton(header, text="RENDER START DATE", command=self._render_start_date_preview,
+                    bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
+                    hover_bg=PALETTE.btn_olive_hover, border_color=PALETTE.btn_olive_border,
+                    height_px=34, font_size=8, min_width_px=180).pack(side="right", padx=(0, 6))
+        FancyButton(header, text="RENDER MENU", command=self._render_main_menu_preview,
+                    bg=PALETTE.btn_olive, fg=PALETTE.btn_olive_text,
+                    hover_bg=PALETTE.btn_olive_hover, border_color=PALETTE.btn_olive_border,
+                    height_px=34, font_size=8, min_width_px=150).pack(side="right", padx=(0, 6))
         self.canvas = tk.Canvas(parent, bg="#101008", highlightthickness=1, highlightbackground=PALETTE.border)
         self.canvas.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.canvas.bind("<Button-1>", self._on_canvas_click)
@@ -865,8 +1218,9 @@ class MenuEditor(tk.Toplevel):
         self.start_date_list.delete(0, "end")
         for idx, doc in enumerate(self.bookmarks):
             mark = "*" if idx == self.active_bookmark_index else " "
+            state = "ON " if doc.enabled else "OFF"
             title = (doc.title or "Untitled").strip()
-            self.start_date_list.insert("end", f"{idx + 1:02d}{mark} {doc.date:<13} {title[:28]}")
+            self.start_date_list.insert("end", f"{idx + 1:02d}{mark} {state} {doc.date:<13} {title[:24]}")
         if self.bookmarks:
             self.start_date_list.selection_clear(0, "end")
             self.start_date_list.selection_set(self.active_bookmark_index)
@@ -1000,6 +1354,68 @@ class MenuEditor(tk.Toplevel):
         self._render_country_selection()
         self._set_status("Removed start date.")
 
+    def _toggle_current_start_date_enabled(self):
+        self._sync_doc_from_form(redraw=False)
+        if len([doc for doc in self.bookmarks if doc.enabled]) <= 1 and self.doc.enabled:
+            messagebox.showerror("Cannot Disable Start Date", "At least one start date must remain enabled.", parent=self)
+            return
+        self.doc.enabled = not self.doc.enabled
+        state = "enabled" if self.doc.enabled else "disabled"
+        self._refresh_start_date_list()
+        self._render_start_date_preview()
+        self._set_status(f"Start date {self.doc.date} {state}. Save bookmarks to update HOI4 output.")
+
+    def _on_template_selected(self, _event=None):
+        label = self.template_var.get()
+        for template in COUNTRY_SELECTOR_TEMPLATES.values():
+            if template.label == label:
+                self.selector_template_id = template.template_id
+                self.template_help.config(text=template.description)
+                self.settings["country_selector_template"] = template.template_id
+                try:
+                    _write_menu_settings(self.mod_root, self.settings)
+                except Exception as exc:
+                    log_exception("Saving menu editor template setting", exc)
+                self._render_country_selection()
+                return
+
+    def _export_country_selector_template(self):
+        template = COUNTRY_SELECTOR_TEMPLATES[self.selector_template_id]
+        if not messagebox.askyesno(
+            "Export Country Selector Template",
+            "StateForge will copy and patch HOI4's frontendgamesetupview.gui inside your mod only.\n\n"
+            "Safer rule: use custom StateForge start dates/templates instead of editing vanilla files directly. "
+            "This generated override is reversible, but any existing user-authored GUI override will be backed up.\n\n"
+            f"Export template: {template.label}?",
+            parent=self,
+        ):
+            return
+        try:
+            written = write_country_selector_template(self.game_root, self.mod_root, self.selector_template_id)
+        except Exception as exc:
+            log_exception("Exporting country selector template", exc)
+            messagebox.showerror("Template Export Failed", str(exc), parent=self)
+            return
+        self._set_status(f"Country selector GUI template exported: {template.label}.")
+        messagebox.showinfo("Template Exported", "Wrote:\n" + "\n".join(str(p) for p in written), parent=self)
+
+    def _revert_country_selector_template(self):
+        try:
+            changed = revert_country_selector_template(self.mod_root)
+        except Exception as exc:
+            log_exception("Reverting country selector template", exc)
+            messagebox.showerror("Template Revert Failed", str(exc), parent=self)
+            return
+        self.selector_template_id = "hoi4_full"
+        self.template_var.set(COUNTRY_SELECTOR_TEMPLATES[self.selector_template_id].label)
+        self.template_help.config(text=COUNTRY_SELECTOR_TEMPLATES[self.selector_template_id].description)
+        self._render_country_selection()
+        self._set_status("Country selector GUI template reverted.")
+        detail = "Removed generated GUI override." if changed else "No generated GUI override was present."
+        if changed:
+            detail += "\n\n" + "\n".join(str(p) for p in changed)
+        messagebox.showinfo("Template Reverted", detail, parent=self)
+
     def _toggle_1939_visibility(self):
         hidden_now = is_1939_bookmark_hidden(self.mod_root)
         try:
@@ -1018,6 +1434,57 @@ class MenuEditor(tk.Toplevel):
         if changed:
             detail += "\n\n" + "\n".join(str(p) for p in changed)
         messagebox.showinfo("1939 Start Date", detail, parent=self)
+
+    def _asset_candidate(self, rel_path: str) -> Path | None:
+        for root in (self.mod_root, self.game_root):
+            path = root / rel_path
+            if path.exists():
+                return path
+        return None
+
+    def _current_main_menu_image_path(self) -> Path | None:
+        candidates = [
+            self.mod_root / LOADSCREEN_REL / "stateforge_main_menu.dds",
+            self.mod_root / LOADSCREEN_REL / "load_1.dds",
+            self.game_root / LOADSCREEN_REL / "load_1.dds",
+            Path(__file__).resolve().parent / "assets" / "menubg.png",
+        ]
+        return next((p for p in candidates if p.exists()), None)
+
+    def _current_loading_image_path(self) -> Path | None:
+        slot = self.slot_var.get() if hasattr(self, "slot_var") else "1"
+        return self._asset_candidate(f"{LOADSCREEN_REL}/load_{slot}.dds")
+
+    def _render_asset_preview(self, kind: str):
+        if not hasattr(self, "asset_preview"):
+            return
+        self.asset_preview.delete("all")
+        self._asset_images.clear()
+        path = self._current_main_menu_image_path() if kind == "main" else self._current_loading_image_path()
+        label = "Main menu" if kind == "main" else f"Loading slot {self.slot_var.get()}"
+        w = max(320, self.asset_preview.winfo_width() or 320)
+        h = max(118, self.asset_preview.winfo_height() or 118)
+        self.asset_preview.create_rectangle(0, 0, w, h, fill="#17160e", outline="")
+        if Image is None or ImageTk is None or path is None:
+            self.asset_preview.create_text(w // 2, h // 2, text=f"{label}\nNo preview image found",
+                                           fill=PALETTE.text_dim, font=font(9), justify="center")
+            self.asset_preview_label.config(text=f"{label}: no mod/game image found.")
+            return
+        try:
+            with Image.open(path) as im:
+                im = im.convert("RGBA")
+                im.thumbnail((w, h), Image.LANCZOS)
+                canvas = Image.new("RGBA", (w, h), (23, 22, 14, 255))
+                canvas.alpha_composite(im, ((w - im.width) // 2, (h - im.height) // 2))
+                photo = ImageTk.PhotoImage(canvas, master=self.asset_preview)
+                self._asset_images.append(photo)
+                self.asset_preview.create_image(0, 0, image=photo, anchor="nw")
+            source = "mod" if str(path).lower().startswith(str(self.mod_root).lower()) else "game/assets"
+            self.asset_preview_label.config(text=f"{label}: {source} - {path.name}")
+        except Exception as exc:
+            self.asset_preview.create_text(w // 2, h // 2, text=f"{label}\nPreview failed",
+                                           fill=PALETTE.accent_danger_bright, font=font(9), justify="center")
+            self.asset_preview_label.config(text=f"{label}: preview failed ({type(exc).__name__}).")
 
     def _select_photo_path(self) -> Path | None:
         path = filedialog.askopenfilename(
@@ -1043,6 +1510,8 @@ class MenuEditor(tk.Toplevel):
             messagebox.showerror("Photo Import Failed", str(exc), parent=self)
             return
         self._set_status(f"Main menu photo written: {len(written)} file(s).")
+        self._render_asset_preview("main")
+        self._render_main_menu_preview()
         messagebox.showinfo("Main Menu Photo Written", "Wrote:\n" + "\n".join(str(p) for p in written), parent=self)
 
     def _upload_loading_photo(self):
@@ -1057,6 +1526,7 @@ class MenuEditor(tk.Toplevel):
             messagebox.showerror("Loading Photo Failed", str(exc), parent=self)
             return
         self._set_status(f"Loading screen slot {self.slot_var.get()} written.")
+        self._render_asset_preview("loading")
         messagebox.showinfo("Loading Screen Written", "Wrote:\n" + "\n".join(str(p) for p in written), parent=self)
 
     def _refresh_country_list(self):
@@ -1180,7 +1650,99 @@ class MenuEditor(tk.Toplevel):
                 continue
         return None
 
+    def _draw_image_cover_on_canvas(self, path: Path | None, x: int, y: int, w: int, h: int):
+        if Image is None or ImageTk is None or path is None or not path.exists():
+            return False
+        try:
+            with Image.open(path) as im:
+                im = im.convert("RGBA")
+                src_ratio = im.width / max(1, im.height)
+                dst_ratio = w / max(1, h)
+                if src_ratio > dst_ratio:
+                    new_w = int(im.height * dst_ratio)
+                    left = (im.width - new_w) // 2
+                    im = im.crop((left, 0, left + new_w, im.height))
+                else:
+                    new_h = int(im.width / dst_ratio)
+                    top = (im.height - new_h) // 2
+                    im = im.crop((0, top, im.width, top + new_h))
+                im = im.resize((w, h), Image.LANCZOS)
+                photo = ImageTk.PhotoImage(im, master=self.canvas)
+                self._canvas_images.append(photo)
+                self.canvas.create_image(x, y, image=photo, anchor="nw")
+                return True
+        except Exception:
+            return False
+
+    def _render_main_menu_preview(self):
+        self.preview_mode = "main"
+        self.canvas.delete("all")
+        self._canvas_images.clear()
+        w = max(760, self.canvas.winfo_width() or 760)
+        h = max(560, self.canvas.winfo_height() or 560)
+        self.canvas.create_rectangle(0, 0, w, h, fill="#17160e", outline="")
+        drew = self._draw_image_cover_on_canvas(self._current_main_menu_image_path(), 0, 0, w, h)
+        if not drew:
+            self.canvas.create_rectangle(0, 0, w, h, fill="#25281b", outline="")
+        self.canvas.create_rectangle(0, 0, w, 64, fill="#202217", outline="#6d5a38")
+        self.canvas.create_text(24, 32, text="HEARTS OF IRON IV", fill="#efe6c9", font=font(18, "bold"), anchor="w")
+        panel_w = 278
+        panel_h = 306
+        x = w - panel_w - 44
+        y = 112
+        self.canvas.create_rectangle(x + 4, y + 5, x + panel_w + 4, y + panel_h + 5, fill="#0d0c08", outline="")
+        self.canvas.create_rectangle(x, y, x + panel_w, y + panel_h, fill="#25281b", outline="#8e794c", width=2)
+        for i, text in enumerate(["SINGLE PLAYER", "MULTIPLAYER", "OPTIONS", "EXIT"]):
+            by = y + 42 + i * 58
+            self.canvas.create_rectangle(x + 28, by, x + panel_w - 28, by + 38, fill="#4a512f", outline="#8c7a4a")
+            self.canvas.create_text(x + panel_w // 2, by + 19, text=text, fill="#efe6c9", font=font(11, "bold"))
+        self.canvas.create_text(24, h - 24, text="Rendered main menu background preview. Button chrome is StateForge's safe HOI4-style approximation.",
+                                fill="#c8b887", font=font(9), anchor="w")
+
+    def _render_start_date_preview(self):
+        self.preview_mode = "start"
+        self._sync_doc_from_form(redraw=False)
+        self.canvas.delete("all")
+        self._canvas_images.clear()
+        w = max(760, self.canvas.winfo_width() or 760)
+        h = max(560, self.canvas.winfo_height() or 560)
+        self.canvas.create_rectangle(0, 0, w, h, fill="#14130d", outline="")
+        panel_w, panel_h = 579, 512
+        x = (w - panel_w) // 2
+        y = max(24, (h - panel_h) // 2)
+        bg_photo = self._load_ui_photo("gfx/interface/select_date_bg.dds", (panel_w, panel_h))
+        if bg_photo:
+            self.canvas.create_image(x, y, image=bg_photo, anchor="nw")
+        else:
+            self.canvas.create_rectangle(x, y, x + panel_w, y + panel_h, fill="#2b2d20", outline="#8e794c", width=2)
+        self.canvas.create_text(x + panel_w // 2, y + 24, text="SELECT SCENARIO", fill="#efe6c9",
+                                font=font(15, "bold"))
+        enabled_docs = [doc for doc in self.bookmarks if doc.enabled]
+        card_w, card_h = 170, 146
+        gap = 18
+        total = min(len(enabled_docs), 3) * card_w + max(0, min(len(enabled_docs), 3) - 1) * gap
+        start_x = x + (panel_w - total) // 2
+        for idx, doc in enumerate(enabled_docs[:3]):
+            cx = start_x + idx * (card_w + gap)
+            cy = y + 72
+            selected = doc is self.doc
+            self.canvas.create_rectangle(cx + 3, cy + 4, cx + card_w + 3, cy + card_h + 4, fill="#111009", outline="")
+            self.canvas.create_rectangle(cx, cy, cx + card_w, cy + card_h,
+                                         fill="#3a3322" if selected else "#28291c",
+                                         outline="#d0aa58" if selected else "#6d5a38", width=2)
+            icon = self._load_ui_photo("gfx/interface/select_date_1936.dds", (118, 46))
+            if icon:
+                self.canvas.create_image(cx + 26, cy + 22, image=icon, anchor="nw")
+            self.canvas.create_text(cx + card_w // 2, cy + 84, text=doc.title.upper()[:22],
+                                    fill="#efe6c9", font=font(9, "bold"), width=card_w - 14)
+            self.canvas.create_text(cx + card_w // 2, cy + 116, text=doc.date,
+                                    fill="#c8b887", font=font(9, "bold"))
+        self.canvas.create_text(x + 25, y + 310, text=self.doc.title, fill="#efe6c9", font=font(13, "bold"), anchor="w")
+        self.canvas.create_text(x + 25, y + 338, text=self.doc.desc, fill="#c8b887", font=font(9),
+                                anchor="nw", width=panel_w - 50)
+
     def _render_country_selection(self):
+        self.preview_mode = "country"
         self._sync_doc_from_form(redraw=False)
         self.canvas.delete("all")
         self._canvas_images.clear()
@@ -1201,10 +1763,12 @@ class MenuEditor(tk.Toplevel):
         self.canvas.create_text(140, 96, text=self.doc.title.upper(), fill="#efe6c9", font=font(11, "bold"), anchor="center", width=190)
         self.canvas.create_text(140, 126, text=self.doc.desc, fill="#c8b887", font=font(8), anchor="center", width=188)
 
-        panel_x = 285
+        template = COUNTRY_SELECTOR_TEMPLATES.get(self.selector_template_id, COUNTRY_SELECTOR_TEMPLATES["hoi4_full"])
+        scale = min((w - 300) / template.window_size[0], (h - 108) / template.window_size[1], 1.0)
+        panel_w = int(template.window_size[0] * scale)
+        panel_h = int(template.window_size[1] * scale)
+        panel_x = min(285, max(18, w - panel_w - 24))
         panel_y = 72
-        panel_w = min(650, w - panel_x - 24)
-        panel_h = h - 110
         bg_photo = self._load_ui_photo("gfx/interface/country_selection_bg.dds", (panel_w, panel_h))
         if bg_photo:
             self.canvas.create_image(panel_x, panel_y, image=bg_photo, anchor="nw")
@@ -1214,18 +1778,22 @@ class MenuEditor(tk.Toplevel):
         self.canvas.create_text(panel_x + 24, panel_y + 22, text="SELECT COUNTRY",
                                 fill="#efe6c9", font=font(14, "bold"), anchor="w")
         self.canvas.create_text(panel_x + panel_w - 20, panel_y + 24,
-                                text="drag cards to reorder", fill="#8b7b58", font=font(8), anchor="e")
+                                text=template.label, fill="#8b7b58", font=font(8), anchor="e")
 
-        columns = 2 if panel_w >= 560 else 1
-        card_w = int((panel_w - 46 - (columns - 1) * 16) / columns)
-        card_h = 72
-        start_x = panel_x + 22
-        start_y = panel_y + 58
+        columns = max(1, template.columns)
+        card_w = max(86, int(template.card_size[0] * scale))
+        card_h = max(72, int(template.card_size[1] * scale))
+        gap_x = max(10, int(16 * scale))
+        gap_y = max(8, int(12 * scale))
+        start_x = panel_x + int(template.grid_origin[0] * scale)
+        start_y = panel_y + int(template.grid_origin[1] * scale)
         for idx, country in enumerate(self.doc.countries[:MAX_BOOKMARK_COUNTRIES]):
             col = idx % columns
             row = idx // columns
-            x = start_x + col * (card_w + 16)
-            y = start_y + row * (card_h + 10)
+            if row >= template.max_rows:
+                break
+            x = start_x + col * (card_w + gap_x)
+            y = start_y + row * (card_h + gap_y)
             if y + card_h > panel_y + panel_h - 18:
                 break
             selected = idx == self.selected_index
@@ -1233,15 +1801,18 @@ class MenuEditor(tk.Toplevel):
             outline = "#d0aa58" if selected else "#6d5a38"
             self.canvas.create_rectangle(x + 3, y + 4, x + card_w + 3, y + card_h + 4, fill="#111009", outline="")
             self.canvas.create_rectangle(x, y, x + card_w, y + card_h, fill=fill, outline=outline, width=2)
-            flag = self._load_flag_photo(country.tag, (58, 36))
+            flag = self._load_flag_photo(country.tag, (max(48, int(card_w * 0.38)), max(30, int(card_h * 0.17))))
             if flag:
                 self.canvas.create_image(x + 14, y + 16, image=flag, anchor="nw")
             else:
-                self.canvas.create_rectangle(x + 14, y + 16, x + 72, y + 52, fill="#1b1a12", outline="#8e794c")
+                self.canvas.create_rectangle(x + 14, y + 16, x + min(card_w - 12, 72), y + 52,
+                                             fill="#1b1a12", outline="#8e794c")
                 self.canvas.create_text(x + 43, y + 34, text=country.tag, fill="#efe6c9", font=font(9, "bold"))
-            self.canvas.create_text(x + 84, y + 17, text=(country.name or country.tag).upper(),
-                                    fill="#efe6c9", font=font(10, "bold"), anchor="nw", width=card_w - 96)
-            self.canvas.create_text(x + 84, y + 43, text=f"{country.tag}  |  {country.ideology}",
+            name_y = y + (60 if card_h > 130 else 17)
+            name_x = x + (12 if card_h > 130 else 84)
+            self.canvas.create_text(name_x, name_y, text=(country.name or country.tag).upper(),
+                                    fill="#efe6c9", font=font(10, "bold"), anchor="nw", width=card_w - 24)
+            self.canvas.create_text(name_x, name_y + 28, text=f"{country.tag}  |  {country.ideology}",
                                     fill="#c8b887", font=font(8), anchor="nw")
             if country.tag == self.doc.default_country:
                 self.canvas.create_text(x + card_w - 10, y + 12, text="DEFAULT", fill="#d0aa58",

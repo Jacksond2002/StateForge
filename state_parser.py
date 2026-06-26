@@ -61,6 +61,7 @@ from dataclasses import dataclass, field
 from typing import Any, Union
 
 from mod_guard import guard_path
+from start_date_manager import date_lte, normalize_history_date
 
 
 # ---------------------------------------------------------------------------
@@ -408,6 +409,7 @@ class ParsedState:
     state_block: Block
     source_path: str = ""
     is_override: bool = False  # True if this came from the MOD folder already
+    active_history_date: str | None = None
 
     @property
     def state_id(self) -> int | None:
@@ -441,21 +443,72 @@ class ParsedState:
             self.state_block.set("history", hist)
         return hist
 
+    def set_active_history_date(self, date: str | None) -> None:
+        self.active_history_date = normalize_history_date(date) if date else None
+
+    def _is_date_key(self, key: str) -> bool:
+        parts = str(key).split(".")
+        return len(parts) >= 3 and all(part.isdigit() for part in parts[:3])
+
+    def _dated_history_blocks(self) -> list[tuple[str, Block]]:
+        blocks: list[tuple[str, Block]] = []
+        for key, value in self.history_block.pairs:
+            if self._is_date_key(key) and isinstance(value, Block):
+                blocks.append((normalize_history_date(key), value))
+        blocks.sort(key=lambda item: tuple(int(part) for part in item[0].split(".")))
+        return blocks
+
+    def _active_blocks(self) -> list[Block]:
+        if not self.active_history_date:
+            return []
+        active = normalize_history_date(self.active_history_date)
+        return [block for date, block in self._dated_history_blocks() if date_lte(date, active)]
+
+    def _edit_history_block(self) -> Block:
+        if not self.active_history_date:
+            return self.history_block
+        date_key = normalize_history_date(self.active_history_date)
+        for key, value in self.history_block.pairs:
+            if self._is_date_key(key) and normalize_history_date(key) == date_key and isinstance(value, Block):
+                return value
+        block = Block()
+        self.history_block.append(date_key, block)
+        return block
+
+    def _effective_scalar(self, key: str, default=None):
+        value = self.history_block.get(key, default)
+        for block in self._active_blocks():
+            if key in block:
+                value = block.get(key, value)
+        return value
+
+    def _effective_tag_list(self, add_key: str, remove_key: str) -> list[str]:
+        values = [str(v).upper() for v in self.history_block.get_all(add_key)]
+        for block in self._active_blocks():
+            for removed in block.get_all(remove_key):
+                tag = str(removed).upper()
+                values = [v for v in values if v != tag]
+            for added in block.get_all(add_key):
+                tag = str(added).upper()
+                if tag not in values:
+                    values.append(tag)
+        return values
+
     @property
     def owner(self) -> str:
-        return str(self.history_block.get("owner", "---"))
+        return str(self._effective_scalar("owner", "---"))
 
     @owner.setter
     def owner(self, tag: str):
-        self.history_block.set("owner", tag.strip().upper())
+        self._edit_history_block().set("owner", tag.strip().upper())
 
     @property
     def controller(self) -> str:
-        return str(self.history_block.get("controller", self.owner))
+        return str(self._effective_scalar("controller", self.owner))
 
     @controller.setter
     def controller(self, tag: str):
-        self.history_block.set("controller", tag.strip().upper())
+        self._edit_history_block().set("controller", tag.strip().upper())
 
     # -- cores / claims -------------------------------------------------------
 
@@ -467,34 +520,50 @@ class ParsedState:
         if not tag:
             return
         self.remove_core(tag)
-        self.history_block.append("add_core_of", tag)
+        self._edit_history_block().append("add_core_of", tag)
 
     def remove_core(self, tag: str):
         tag = self._normalize_tag(tag)
-        self.history_block.pairs = [
-            (k, v) for (k, v) in self.history_block.pairs
+        block = self._edit_history_block()
+        block.pairs = [
+            (k, v) for (k, v) in block.pairs
             if not (k == "add_core_of" and str(v).upper() == tag)
         ]
+        if self.active_history_date and tag in self.cores:
+            block.append("remove_core_of", tag)
 
     def add_claim(self, tag: str):
         tag = self._normalize_tag(tag)
         if not tag:
             return
         self.remove_claim(tag)
-        self.history_block.append("add_claim_by", tag)
+        self._edit_history_block().append("add_claim_by", tag)
 
     def remove_claim(self, tag: str):
         tag = self._normalize_tag(tag)
-        self.history_block.pairs = [
-            (k, v) for (k, v) in self.history_block.pairs
+        block = self._edit_history_block()
+        block.pairs = [
+            (k, v) for (k, v) in block.pairs
             if not (k == "add_claim_by" and str(v).upper() == tag)
         ]
+        if self.active_history_date and tag in self.claims:
+            block.append("remove_claim_by", tag)
 
     def clear_cores(self):
-        self.history_block.remove("add_core_of")
+        block = self._edit_history_block()
+        inherited = list(self.cores)
+        block.remove("add_core_of")
+        if self.active_history_date:
+            for tag in inherited:
+                block.append("remove_core_of", tag)
 
     def clear_claims(self):
-        self.history_block.remove("add_claim_by")
+        block = self._edit_history_block()
+        inherited = list(self.claims)
+        block.remove("add_claim_by")
+        if self.active_history_date:
+            for tag in inherited:
+                block.append("remove_claim_by", tag)
 
     def clear_cores_and_claims(self, include_remove_directives: bool = True):
         """Remove all current core/claim lines from this state history block.
@@ -503,11 +572,12 @@ class ParsedState:
         because old cleanup directives can be confusing when StateForge is
         force-assigning a clean new country start.
         """
+        block = self._edit_history_block()
         for key in ("add_core_of", "add_claim_by"):
-            self.history_block.remove(key)
+            block.remove(key)
         if include_remove_directives:
             for key in ("remove_core_of", "remove_claim_by"):
-                self.history_block.remove(key)
+                block.remove(key)
 
     @property
     def victory_points(self) -> list[tuple[int, int]]:
@@ -525,11 +595,11 @@ class ParsedState:
 
     @property
     def cores(self) -> list[str]:
-        return [str(v) for v in self.history_block.get_all("add_core_of")]
+        return self._effective_tag_list("add_core_of", "remove_core_of")
 
     @property
     def claims(self) -> list[str]:
-        return [str(v) for v in self.history_block.get_all("add_claim_by")]
+        return self._effective_tag_list("add_claim_by", "remove_claim_by")
 
     @property
     def buildings(self) -> dict[str, int]:
@@ -562,15 +632,17 @@ class ParsedState:
         return write_state_text(self.raw)
 
 
-def load_state_file(path: str, is_override: bool = False) -> ParsedState:
+def load_state_file(path: str, is_override: bool = False, active_history_date: str | None = None) -> ParsedState:
     with open(path, "r", encoding="utf-8-sig") as f:
         text = f.read()
     root = parse_state_text(text)
     state_block = root.get("state")
     if not isinstance(state_block, Block):
         raise ParseError(f"No top-level 'state' block found in {path}")
-    return ParsedState(raw=root, state_block=state_block, source_path=path,
-                        is_override=is_override)
+    parsed = ParsedState(raw=root, state_block=state_block, source_path=path,
+                         is_override=is_override)
+    parsed.set_active_history_date(active_history_date)
+    return parsed
 
 
 def save_state_file(parsed: ParsedState, path: str):

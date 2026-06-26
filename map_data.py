@@ -148,7 +148,7 @@ def _province_counts_from_definition(game_root: Path, mod_root: Path) -> dict[in
     return counts
 
 
-def build_state_summaries(mw: ModWriter) -> list[StateSummary]:
+def build_state_summaries(mw: ModWriter, active_history_date: str | None = None) -> list[StateSummary]:
     """Scan both game and mod folders, parse just enough of each state
     file to populate the map + sidebar, and return summaries sorted by
     state id (used to determine grid placement order).
@@ -158,7 +158,11 @@ def build_state_summaries(mw: ModWriter) -> list[StateSummary]:
 
     for rel_path, info in files.items():
         try:
-            parsed = load_state_file(str(info["path"]), is_override=info["is_override"])
+            parsed = load_state_file(
+                str(info["path"]),
+                is_override=info["is_override"],
+                active_history_date=active_history_date,
+            )
             summaries.append(StateSummary(
                 state_id=parsed.state_id if parsed.state_id is not None else -1,
                 name=parsed.name,
