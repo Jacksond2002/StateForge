@@ -305,6 +305,50 @@ def _write_text(path: Path, text: str, bom: bool = False) -> Path:
     return path
 
 
+# An event DEFINITION always writes its id on its own line (`id = namespace.N`).
+# Inline references like `country_event = { id = x.y hours = 1 }` carry trailing
+# tokens, so this end-anchored match never mistakes a reference for a definition.
+_EVENT_DEFINITION_ID_RE = re.compile(
+    r"^\s*id\s*=\s*([A-Za-z_][A-Za-z0-9_]*\.\d+)\s*(?:#.*)?$",
+    re.MULTILINE,
+)
+
+
+def _event_definition_ids(text: str) -> set[str]:
+    """Event ids (namespace.number) defined as top-level event blocks in `text`."""
+    return {m.group(1) for m in _EVENT_DEFINITION_ID_RE.finditer(text)}
+
+
+def _external_event_definition_ids(mod_root: Path, exclude: Path) -> dict[str, str]:
+    """Map event id -> filename for every events/*.txt except `exclude`.
+
+    Used to stop the editor from writing a chain whose event ids already exist
+    in another file: HOI4 derives one numeric id from namespace+number, and a
+    collision is logged as "Failed to create id ... This might crash the game"
+    -- a frequent crash-to-desktop while loading databases.
+    """
+    folder = mod_root / EVENTS_REL
+    found: dict[str, str] = {}
+    if not folder.exists():
+        return found
+    try:
+        exclude_resolved = exclude.resolve()
+    except OSError:
+        exclude_resolved = exclude
+    for path in sorted(folder.glob("*.txt")):
+        if is_backup_file(path):
+            continue
+        try:
+            if path.resolve() == exclude_resolved:
+                continue
+        except OSError:
+            if path == exclude:
+                continue
+        for event_id in _event_definition_ids(_read_text(path)):
+            found.setdefault(event_id, path.name)
+    return found
+
+
 def _backup_file(path: Path, mod_root: Path | None = None) -> Path | None:
     # Never put .txt backups beside live HOI4 script files. HOI4 loads them.
     # Do NOT guess from path.parents[2] -- events/*.txt are only 2 levels deep,
@@ -1768,6 +1812,20 @@ def write_chain_files(doc: ChainDocument, mod_root: Path) -> list[Path]:
         raise ValueError(
             "Generated event file failed validation: "
             + "; ".join(str(i) for i in event_errors[:8])
+        )
+
+    # Cross-file guard: refuse to write a chain whose event ids already exist in
+    # another events file. HOI4 derives one numeric id from namespace+number, so
+    # a collision is logged as "Failed to create id ... This might crash the
+    # game" and routinely crashes to desktop on load.
+    external_ids = _external_event_definition_ids(mod_root, event_path)
+    collisions = sorted(eid for eid in _event_definition_ids(events_text) if eid in external_ids)
+    if collisions:
+        details = "; ".join(f"{eid} (already in {external_ids[eid]})" for eid in collisions[:8])
+        raise ValueError(
+            "Generated event file would create duplicate event id(s) that can "
+            "crash HOI4 on load: " + details + ". Change this chain's namespace, "
+            "or remove the duplicate event(s) from the other file first."
         )
 
     _backup_file(event_path, mod_root)

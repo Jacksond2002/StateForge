@@ -64,6 +64,15 @@ SAFE_GFX_REPLACEMENTS = {
 STATEFORGE_COUNTRY_TAGS_REL = "common/country_tags/00_stateforge_countries.txt"
 LEGACY_STATEFORGE_COUNTRY_TAGS_REL = "common/country_tags/zz_stateforge_countries.txt"
 
+# An event DEFINITION always writes its id on its own line (`id = namespace.N`).
+# Inline references such as `country_event = { id = x.y hours = 1 }` carry
+# trailing tokens, so this end-anchored match never mistakes a reference for a
+# definition.
+EVENT_DEFINITION_ID_RE = re.compile(
+    r"^\s*id\s*=\s*([A-Za-z_][A-Za-z0-9_]*\.\d+)\s*(?:#.*)?$",
+    re.MULTILINE,
+)
+
 
 @dataclass
 class PatchFinding:
@@ -157,6 +166,7 @@ def run_patch_check(
     _prune_orphaned_focus_localisation(mod_root, report, apply_fixes)
     _fix_generated_focus_icons(game_root, mod_root, report, apply_fixes)
     _check_stateforge_localisation_collisions(game_root, mod_root, report)
+    _check_duplicate_event_ids(mod_root, report)
 
     step("Checking generated images and sprite references...", 0.50)
     _check_country_flags(game_root, mod_root, report, apply_fixes)
@@ -460,6 +470,40 @@ def _fix_placeholder_focus_hooks(mod_root: Path, report: PatchReport, apply_fixe
             report.mark_changed(path)
         else:
             report.add("error", "Focus file contains placeholder event hook ID.", path)
+
+
+def _check_duplicate_event_ids(mod_root: Path, report: PatchReport) -> None:
+    """Flag event ids defined more than once anywhere under events/.
+
+    HOI4 turns ``namespace + number`` into a single numeric id. When two event
+    blocks share it the engine logs
+    ``Failed to create id ... Already exists in game. This might crash the
+    game.`` and routinely crashes to desktop while loading databases. This is a
+    detect-only check: it never deletes an event, because picking which copy to
+    keep needs a human (the two copies are usually different in content).
+    """
+    folder = mod_root / "events"
+    if not folder.exists():
+        return
+    occurrences: dict[str, list[str]] = {}
+    for path in sorted(folder.glob("*.txt")):
+        if ".stateforge_backup_" in path.name or path.name.endswith(".bak"):
+            continue
+        text = _read_text(path)
+        for match in EVENT_DEFINITION_ID_RE.finditer(text):
+            occurrences.setdefault(match.group(1), []).append(path.name)
+    for event_id, files in sorted(occurrences.items()):
+        if len(files) <= 1:
+            continue
+        where = ", ".join(sorted(set(files)))
+        report.add(
+            "error",
+            f"Duplicate event id '{event_id}' is defined {len(files)} times "
+            f"({where}). HOI4 logs this as 'Failed to create id ... This might "
+            f"crash the game' and it can crash on load. Keep one definition and "
+            f"remove the duplicate(s).",
+            folder / "",
+        )
 
 
 def _quarantine_tiny_stateforge_focus_overrides(game_root: Path, mod_root: Path, report: PatchReport, apply_fixes: bool) -> None:
